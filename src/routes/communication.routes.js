@@ -21,6 +21,7 @@ routes.post('/exam-result/report-pdf', validatetoken, requirePermission('communi
 routes.post('/exam-result/batch-students', validatetoken, requirePermission('communication:send'), communicationCtrl.listExamResultBatchStudents);
 routes.post('/student-performance/preview', validatetoken, requirePermission('communication:send'), communicationCtrl.previewStudentPerformanceEmail);
 routes.post('/student-performance/report-pdf', validatetoken, requirePermission('communication:send'), communicationCtrl.downloadStudentPerformanceReportPdf);
+routes.post('/student-performance/batch-report-pdf', validatetoken, requirePermission('performance:view'), communicationCtrl.downloadBatchPerformanceReportPdf);
 routes.post('/student-performance/report-zip', validatetoken, requirePermission('communication:send'), communicationCtrl.downloadStudentPerformanceReportZip);
 routes.post('/student-performance/school-exams', validatetoken, requirePermission('performance:view'), communicationCtrl.listBatchSchoolExams);
 routes.post('/student-performance/send', validatetoken, requirePermission('communication:send'), communicationCtrl.sendStudentPerformanceEmail);

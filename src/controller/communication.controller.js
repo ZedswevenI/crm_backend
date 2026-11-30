@@ -16,7 +16,11 @@ import StudentPerformance from '../models/studentperformance.model.js';
 import Batch from '../models/batch.model.js';
 import { sendEmail } from '../services/mail.service.js';
 import AdmZip from 'adm-zip';
-import { buildPerformanceReportFilename, generatePerformanceReportPdfBuffer } from '../helpers/performanceReportPdf.helper.js';
+import {
+  buildPerformanceReportFilename,
+  generatePerformanceReportPdfBuffer,
+  generateBatchPerformanceReportPdfBuffer
+} from '../helpers/performanceReportPdf.helper.js';
 
 const pickTenantId = (req) => String(req.body?.entiId || req.body?.tenantId || '').trim();
 const safeTrim = (v) => (v === null || v === undefined ? '' : String(v).trim());
@@ -1715,10 +1719,16 @@ const buildStudentPerformanceMultiReport = async (
       });
       const outOfTotal = Number(doc.totalMarks ?? rows.reduce((a, r) => a + Number(r.outOf || 0), 0));
       const yourTotal = Number(doc.obtainedMarks ?? 0);
+      const rowsWithGrade = (doc.subjects || []).map((sub, idx) => ({
+        ...rows[idx],
+        grade: safeTrim(sub.grade) || null
+      }));
       exams.push({
         examId: doc.examId,
         examName: safeTrim(doc.examName) || 'School Exam',
-        rows,
+        examDate: doc.examDate || null,
+        percentage: doc.percentage ?? (outOfTotal > 0 ? Math.round((yourTotal / outOfTotal) * 1000) / 10 : null),
+        rows: rowsWithGrade,
         total: {
           yourMarks: yourTotal,
           outOf: outOfTotal,
@@ -1782,6 +1792,9 @@ const buildStudentPerformanceMultiReport = async (
     enrollmentNo,
     batchName,
     programName,
+    classNo: profile?.classNo ?? null,
+    section: safeTrim(batch?.section) || safeTrim(profile?.section) || '',
+    academicYear: safeTrim(academicYear) || '',
     reportType: isSchool ? 'school' : 'z7i',
     examName: reportLabel,
     filename: buildPerformanceReportFilename(studentName, enrollmentNo),
@@ -1922,6 +1935,7 @@ const downloadStudentPerformanceReportPdf = async (req, res, next) => {
       registrationNumber: 1,
       studentId: 1,
       batchId: 1,
+      classNo: 1,
       programName: 1,
       'student.name': 1
     }).lean();
@@ -1930,7 +1944,7 @@ const downloadStudentPerformanceReportPdf = async (req, res, next) => {
     const batch = profile.batchId
       ? await Batch.findOne(
           { tenantId, $or: [{ batchId: profile.batchId }, { batchCode: profile.batchId }] },
-          { batchId: 1, batchCode: 1, batchName: 1 }
+          { batchId: 1, batchCode: 1, batchName: 1, section: 1 }
         ).lean()
       : null;
 
@@ -1948,6 +1962,75 @@ const downloadStudentPerformanceReportPdf = async (req, res, next) => {
     const pdfBuffer = await generatePerformanceReportPdfBuffer(reportData);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${reportData.filename}"`);
+    res.setHeader('Content-Length', pdfBuffer.length);
+    return res.status(200).send(pdfBuffer);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const downloadBatchPerformanceReportPdf = async (req, res, next) => {
+  try {
+    const tenantId = pickTenantId(req);
+    const batchId = safeTrim(req.body?.batchId);
+    const academicYear = safeTrim(req.body?.academicYear);
+    const reportType = safeTrim(req.body?.reportType) || 'z7i';
+    const examIds = Array.isArray(req.body?.examIds) ? req.body.examIds : [];
+    const fromDate = req.body?.fromDate ?? null;
+    const toDate = req.body?.toDate ?? null;
+
+    if (!tenantId || !batchId) {
+      return res.status(400).json({ status: false, message: 'tenantId and batchId are required' });
+    }
+
+    const batch = await Batch.findOne(
+      { tenantId, $or: [{ batchId }, { batchCode: batchId }] },
+      { batchId: 1, batchCode: 1, batchName: 1 }
+    ).lean();
+    const resolvedBatchId = safeTrim(batch?.batchId) || batchId;
+
+    const profiles = await StudentProfile.find(
+      { tenantId, batchId: resolvedBatchId, isdeleted: false, status: 'ACTIVE' },
+      {
+        admissionNo: 1,
+        registrationNumber: 1,
+        studentId: 1,
+        batchId: 1,
+        programName: 1,
+        'student.name': 1
+      }
+    )
+      .sort({ 'student.name': 1, admissionNo: 1 })
+      .lean();
+
+    if (!profiles.length) {
+      return res.status(404).json({ status: false, message: 'No students found' });
+    }
+
+    const reports = (
+      await Promise.all(
+        profiles.map((profile) =>
+          buildStudentPerformanceMultiReport(tenantId, profile, batch, {
+            academicYear,
+            reportType,
+            examIds,
+            fromDate,
+            toDate
+          })
+        )
+      )
+    ).filter(Boolean);
+
+    if (!reports.length) {
+      return res.status(404).json({ status: false, message: 'No performance records found' });
+    }
+
+    const pdfBuffer = await generateBatchPerformanceReportPdfBuffer(reports);
+    const safeBatch = safeTrim(batch?.batchCode || batchId).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const safeYear = safeTrim(academicYear || 'all').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const filename = `CPT_Batch_${safeBatch}_${safeYear}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Content-Length', pdfBuffer.length);
     return res.status(200).send(pdfBuffer);
   } catch (err) {
@@ -2251,6 +2334,7 @@ const downloadStudentPerformanceReportZip = async (req, res, next) => {
       registrationNumber: 1,
       studentId: 1,
       batchId: 1,
+      classNo: 1,
       programName: 1,
       'student.name': 1
     })
@@ -2263,7 +2347,7 @@ const downloadStudentPerformanceReportZip = async (req, res, next) => {
 
     const batch = await Batch.findOne(
       { tenantId, $or: [{ batchId }, { batchCode: batchId }] },
-      { batchId: 1, batchCode: 1, batchName: 1 }
+      { batchId: 1, batchCode: 1, batchName: 1, section: 1 }
     ).lean();
 
     const zip = new AdmZip();
@@ -2324,6 +2408,7 @@ export default {
   sendAdmissionAcknowledgement,
   previewStudentPerformanceEmail,
   downloadStudentPerformanceReportPdf,
+  downloadBatchPerformanceReportPdf,
   downloadStudentPerformanceReportZip,
   listBatchSchoolExams,
   sendStudentPerformanceEmail
