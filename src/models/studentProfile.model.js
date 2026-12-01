@@ -52,6 +52,8 @@ const StudentProfileSchema = new mongoose.Schema(
       email1: { type: String, trim: true, default: null },
       email2: { type: String, trim: true, default: null },
       parentName: { type: String, required: false, trim: true },
+      fatherName: { type: String, trim: true, default: null },
+      motherName: { type: String, trim: true, default: null },
       parentPhone: { type: String, required: false, trim: true, default: null },
       address: { type: String, trim: false, default: null },
       city: { type: String, trim: false, default: null },

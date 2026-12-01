@@ -246,7 +246,7 @@ const viewProfile = async (req, res, next) => {
     if (!studentId) return res.status(400).json({ status: false, message: 'studentId is required' });
     const profile = await StudentProfile.findOne({ tenantId, studentId, isdeleted: false }).lean();
     if (!profile) return res.status(404).json({ status: false, message: 'Student profile not found' });
-    const admission = await Admission.findOne({ tenantId, admissionId: profile.admissionId, isdeleted: false }, { 'student.address': 1, 'student.city': 1, 'student.state': 1, 'student.pincode': 1, 'student.dateOfBirth': 1, 'student.gender': 1 }).lean();
+    const admission = await Admission.findOne({ tenantId, admissionId: profile.admissionId, isdeleted: false }, { 'student.address': 1, 'student.city': 1, 'student.state': 1, 'student.pincode': 1, 'student.dateOfBirth': 1, 'student.gender': 1, 'student.fatherName': 1, 'student.motherName': 1 }).lean();
     let mentorName = null;
     let joiningDate = profile.createdAt;
     if (profile.batchId) {
@@ -258,6 +258,10 @@ const viewProfile = async (req, res, next) => {
         if (batch.startDate) joiningDate = batch.startDate;
       }
     }
+    // Profiles created before these fields existed fall back to the admission record, then to parentName.
+    let fatherName = profile.student.fatherName || admission?.student?.fatherName || '';
+    const motherName = profile.student.motherName || admission?.student?.motherName || '';
+    if (!fatherName && !motherName) fatherName = profile.student.parentName || '';
     const data = {
       basic: {
         studentId: profile.studentId,
@@ -271,6 +275,8 @@ const viewProfile = async (req, res, next) => {
         email1: profile.student.email1 || '',
         email2: profile.student.email2 || '',
         parentName: profile.student.parentName,
+        fatherName,
+        motherName,
         parentMobile: profile.student.parentPhone,
         addressLine1: admission?.student?.address || '',
         city: admission?.student?.city || '',
@@ -1475,10 +1481,20 @@ const updateBasicDetails = async (req, res, next) => {
     if (req.body.email2 !== undefined) profileUpdate['student.email2'] = safeTrim(req.body.email2);
     if (req.body.parentName) profileUpdate['student.parentName'] = safeTrim(req.body.parentName);
     if (req.body.parentMobile) profileUpdate['student.parentPhone'] = safeTrim(req.body.parentMobile);
+    const hasParentNames = req.body.fatherName !== undefined || req.body.motherName !== undefined;
+    const parentNames = {};
+    if (hasParentNames) {
+      const fatherName = req.body.fatherName !== undefined ? safeTrim(req.body.fatherName) : safeTrim(profile.student.fatherName);
+      const motherName = req.body.motherName !== undefined ? safeTrim(req.body.motherName) : safeTrim(profile.student.motherName);
+      parentNames['student.fatherName'] = fatherName || null;
+      parentNames['student.motherName'] = motherName || null;
+      parentNames['student.parentName'] = fatherName || motherName || null;
+      Object.assign(profileUpdate, parentNames);
+    }
     if (Object.keys(profileUpdate).length > 0) {
       await StudentProfile.updateOne({ tenantId, studentId }, { $set: profileUpdate });
     }
-    const admissionUpdate = {};
+    const admissionUpdate = { ...parentNames };
     if (req.body.addressLine1) admissionUpdate['student.address'] = safeTrim(req.body.addressLine1);
     if (req.body.city) admissionUpdate['student.city'] = safeTrim(req.body.city);
     if (req.body.gender) admissionUpdate['student.gender'] = safeTrim(req.body.gender);

@@ -360,7 +360,7 @@ const createAdmissionDraft = async (req, res, next) => {
         gender: safeTrim(student.gender) || null,
         fatherName: safeTrim(student.fatherName) || null,
         motherName: safeTrim(student.motherName) || null,
-        parentName: safeTrim(student.parentName) || null,
+        parentName: safeTrim(student.fatherName) || safeTrim(student.motherName) || safeTrim(student.parentName) || null,
         parentPhone: safeTrim(student.parentPhone) || null,
         address: safeTrim(student.address) || null,
         city: safeTrim(student.city) || null,
@@ -957,6 +957,14 @@ const updateAdmission = async (req, res, next) => {
     if (safeTrim(student.phone)) admission.student.phone = safeTrim(student.phone);
     if (student.email !== undefined) admission.student.email = safeTrim(student.email) ? safeTrim(student.email).toLowerCase() : null;
     if (student.parentName !== undefined) admission.student.parentName = safeTrim(student.parentName) || null;
+    if (student.fatherName !== undefined || student.motherName !== undefined) {
+      const hadNames = !!(admission.student.fatherName || admission.student.motherName);
+      if (student.fatherName !== undefined) admission.student.fatherName = safeTrim(student.fatherName) || null;
+      if (student.motherName !== undefined) admission.student.motherName = safeTrim(student.motherName) || null;
+      // parentName stays the primary guardian used by lists, exports and emails
+      const guardian = admission.student.fatherName || admission.student.motherName;
+      if (guardian || hadNames) admission.student.parentName = guardian || null;
+    }
     if (student.parentPhone !== undefined) admission.student.parentPhone = safeTrim(student.parentPhone) || null;
     if (student.address !== undefined) admission.student.address = safeTrim(student.address) || null;
     if (student.city !== undefined) admission.student.city = safeTrim(student.city) || null;
@@ -1124,7 +1132,9 @@ const upsertStudentProfileFromAdmission = async ({ tenantId, admission, userId }
       name: safeTrim(student.name),
       phone: safeTrim(student.phone),
       email: safeTrim(student.email) ? safeTrim(student.email).toLowerCase() : null,
-      parentName: safeTrim(student.parentName) || safeTrim(student.fatherName) || null,
+      parentName: safeTrim(student.parentName) || safeTrim(student.fatherName) || safeTrim(student.motherName) || null,
+      fatherName: safeTrim(student.fatherName) || null,
+      motherName: safeTrim(student.motherName) || null,
       parentPhone: safeTrim(student.parentPhone) || null,
       address: safeTrim(student.address) || null,
       city: safeTrim(student.city) || null,
@@ -1236,7 +1246,9 @@ const approveAdmission = async (req, res, next) => {
             name: safeTrim(admission.student?.name),
             phone: safeTrim(admission.student?.phone),
             email: safeTrim(admission.student?.email) ? safeTrim(admission.student?.email).toLowerCase() : null,
-            parentName: safeTrim(admission.student?.parentName) || safeTrim(admission.student?.fatherName) || null,
+            parentName: safeTrim(admission.student?.parentName) || safeTrim(admission.student?.fatherName) || safeTrim(admission.student?.motherName) || null,
+            fatherName: safeTrim(admission.student?.fatherName) || null,
+            motherName: safeTrim(admission.student?.motherName) || null,
             parentPhone: safeTrim(admission.student?.parentPhone) || null,
             address: safeTrim(admission.student?.address) || null,
             city: safeTrim(admission.student?.city) || null,
@@ -1451,7 +1463,9 @@ const createStudentProfileFromAdmission = async (req, res, next) => {
         name: safeTrim(student.name),
         phone: safeTrim(student.phone),
         email: safeTrim(student.email) ? safeTrim(student.email).toLowerCase() : null,
-        parentName: safeTrim(student.parentName) || safeTrim(student.fatherName) || null,
+        parentName: safeTrim(student.parentName) || safeTrim(student.fatherName) || safeTrim(student.motherName) || null,
+        fatherName: safeTrim(student.fatherName) || null,
+        motherName: safeTrim(student.motherName) || null,
         parentPhone: safeTrim(student.parentPhone) || null,
         address: safeTrim(student.address) || null,
         city: safeTrim(student.city) || null,
