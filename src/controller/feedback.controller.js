@@ -4,10 +4,88 @@ import FeedbackResponse from '../models/feedbackResponse.model.js';
 import StudentProfile from '../models/studentProfile.model.js';
 import Staff from '../models/staff.model.js';
 import Batch from '../models/batch.model.js';
+import Subject from '../models/subject.model.js';
 import { triggerCommunicationEventSafe } from '../services/communicationEvent.service.js';
 
 const pickTenantId = (req) => (req.body?.entiId || req.body?.tenantId || '').toString().trim();
 const safeTrim = (v) => (v === null || v === undefined ? '' : String(v)).trim();
+
+const isLan2Subject = (s) => /^(tamil|hindi)$/i.test(safeTrim(s?.subjectName));
+
+const getLanguageLookup = async (tenantId) => {
+  // English is common to all students; Lan 2 is Tamil or Hindi only.
+  const langSubjects = await Subject.find(
+    { tenantId, isdeleted: false, subjectName: /^(tamil|hindi)$/i },
+    { _id: 1, subjectName: 1, subjectCode: 1 }
+  ).lean();
+  const langIdSet = new Set(langSubjects.map((s) => String(s._id)));
+
+  const isLanguageAssignment = (sa) => {
+    if (!sa) return false;
+    if (sa.subjectId && langIdSet.has(String(sa.subjectId))) return true;
+    return isLan2Subject(sa);
+  };
+
+  const matchesStudentLanguage = (sa, studentLangId, studentLangName) => {
+    if (!isLanguageAssignment(sa)) return true;
+    if (!studentLangId && !studentLangName) return true;
+    if (studentLangId && sa?.subjectId && String(sa.subjectId) === String(studentLangId)) return true;
+    const sName = safeTrim(studentLangName).toLowerCase();
+    if (sName && sa?.subjectName && safeTrim(sa.subjectName).toLowerCase() === sName) return true;
+    return false;
+  };
+
+  return { isLanguageAssignment, matchesStudentLanguage };
+};
+
+const buildBatchStrengthHelper = async (tenantId, batchCodes, langLookup) => {
+  if (!batchCodes.length) return () => 0;
+  const agg = await StudentProfile.aggregate([
+    { $match: { tenantId, batchCode: { $in: batchCodes }, status: 'ACTIVE', isdeleted: false } },
+    {
+      $group: {
+        _id: {
+          batchCode: '$batchCode',
+          languageSubjectId: { $ifNull: ['$languageSubjectId', null] },
+          languageSubjectName: { $ifNull: ['$languageSubjectName', null] }
+        },
+        count: { $sum: 1 }
+      }
+    }
+  ]);
+
+  const totalByBatch = new Map();
+  const hasLangByBatch = new Map();
+  const entriesByBatch = new Map();
+
+  for (const item of agg) {
+    const bc = item._id.batchCode;
+    totalByBatch.set(bc, (totalByBatch.get(bc) || 0) + item.count);
+    const lId = item._id.languageSubjectId ? String(item._id.languageSubjectId) : null;
+    const lName = item._id.languageSubjectName ? safeTrim(item._id.languageSubjectName).toLowerCase() : null;
+    if (lId || lName) {
+      hasLangByBatch.set(bc, true);
+      if (!entriesByBatch.has(bc)) entriesByBatch.set(bc, []);
+      entriesByBatch.get(bc).push({ lId, lName, count: item.count });
+    }
+  }
+
+  return (batchCode, staffAssignment) => {
+    const total = totalByBatch.get(batchCode) || 0;
+    if (!staffAssignment || !langLookup.isLanguageAssignment(staffAssignment)) return total;
+    if (!hasLangByBatch.get(batchCode)) return total;
+    const targetId = staffAssignment.subjectId ? String(staffAssignment.subjectId) : null;
+    const targetName = staffAssignment.subjectName ? safeTrim(staffAssignment.subjectName).toLowerCase() : null;
+    const entries = entriesByBatch.get(batchCode) || [];
+    let matchedCount = 0;
+    for (const e of entries) {
+      if ((targetId && e.lId === targetId) || (targetName && e.lName === targetName)) {
+        matchedCount += e.count;
+      }
+    }
+    return matchedCount;
+  };
+};
 
 const autoUpdateStatuses = async (tenantId) => {
   const now = Date.now();
@@ -432,7 +510,13 @@ const getActiveFormsForStudent = async (req, res, next) => {
     const studentId = safeTrim(req.body?.studentId || req.query?.studentId);
     if (!tenantId || !batchCode || !studentId) return res.status(400).json({ status: false, message: 'tenantId, batchCode and studentId are required' });
     await autoUpdateStatuses(tenantId);
-    const forms = await FeedbackForm.find({ tenantId, isdeleted: false, status: 'ACTIVE', assignedBatches: batchCode }).lean();
+    const [forms, studentProfile, langLookup] = await Promise.all([
+      FeedbackForm.find({ tenantId, isdeleted: false, status: 'ACTIVE', assignedBatches: batchCode }).lean(),
+      StudentProfile.findOne({ tenantId, studentId, isdeleted: false }, { languageSubjectId: 1, languageSubjectName: 1 }).lean(),
+      getLanguageLookup(tenantId)
+    ]);
+    const studentLangId = studentProfile?.languageSubjectId || null;
+    const studentLangName = studentProfile?.languageSubjectName || null;
     const formIds = forms.map((f) => f._id);
     const submitted = await FeedbackResponse.find({ tenantId, formId: { $in: formIds }, studentId, isdeleted: false }, { formId: 1, staffId: 1 }).lean();
     const submittedMap = new Map();
@@ -440,24 +524,27 @@ const getActiveFormsForStudent = async (req, res, next) => {
       if (!submittedMap.has(r.formId.toString())) submittedMap.set(r.formId.toString(), new Set());
       if (r.staffId) submittedMap.get(r.formId.toString()).add(r.staffId);
     });
-    const data = forms.map((f) => {
-      const submittedStaff = submittedMap.get(f._id.toString()) || new Set();
-      const staffPending = (f.staffAssignments || []).filter((s) => !submittedStaff.has(s.staffId));
-      return {
-        _id: f._id,
-        title: f.title,
-        description: f.description,
-        category: f.category,
-        templateTitle: f.templateTitle,
-        startDate: f.startDate,
-        endDate: f.endDate,
-        phase: f.phase,
-        questions: f.questions,
-        staffAssignments: f.staffAssignments || [],
-        staffPending,
-        fullySubmitted: staffPending.length === 0 && (f.staffAssignments || []).length > 0
-      };
-    });
+    const data = forms
+      .map((f) => {
+        const submittedStaff = submittedMap.get(f._id.toString()) || new Set();
+        const visibleStaff = (f.staffAssignments || []).filter((s) => langLookup.matchesStudentLanguage(s, studentLangId, studentLangName));
+        const staffPending = visibleStaff.filter((s) => !submittedStaff.has(s.staffId));
+        return {
+          _id: f._id,
+          title: f.title,
+          description: f.description,
+          category: f.category,
+          templateTitle: f.templateTitle,
+          startDate: f.startDate,
+          endDate: f.endDate,
+          phase: f.phase,
+          questions: f.questions,
+          staffAssignments: visibleStaff,
+          staffPending,
+          fullySubmitted: staffPending.length === 0 && visibleStaff.length > 0
+        };
+      })
+      .filter((f) => f.category !== 'STAFF' || f.staffAssignments.length > 0);
     return res.status(200).json({ status: true, data });
   } catch (err) {
     return next(err);
@@ -492,6 +579,15 @@ const submitFeedback = async (req, res, next) => {
       const sa = (form.staffAssignments || []).find((s) => s.staffId === staffId);
       staffCode = sa?.staffCode || null;
       staffName = sa?.staffName || null;
+      if (sa) {
+        const [studentProfile, langLookup] = await Promise.all([
+          StudentProfile.findOne({ tenantId, studentId, isdeleted: false }, { languageSubjectId: 1, languageSubjectName: 1 }).lean(),
+          getLanguageLookup(tenantId)
+        ]);
+        if (studentProfile && !langLookup.matchesStudentLanguage(sa, studentProfile.languageSubjectId, studentProfile.languageSubjectName)) {
+          return res.status(403).json({ status: false, message: 'This staff member teaches a different language than your selected language' });
+        }
+      }
     }
     const answerMap = new Map(answers.map((a) => [safeTrim(String(a.fieldId || '')), a]));
     const cleanAnswers = form.questions.map((q) => {
@@ -654,8 +750,8 @@ const getConsolidatedReport = async (req, res, next) => {
     if (filterStaffIds.length) responseFilter.staffId = { $in: filterStaffIds };
     const responses = await FeedbackResponse.find(responseFilter).lean();
     const batchCodes = filterBatchCodes.length ? filterBatchCodes : form.assignedBatches;
-    const studentCounts = await StudentProfile.aggregate([{ $match: { tenantId, batchCode: { $in: batchCodes }, status: 'ACTIVE', isdeleted: false } }, { $group: { _id: '$batchCode', count: { $sum: 1 } } }]);
-    const strengthMap = new Map(studentCounts.map((s) => [s._id, s.count]));
+    const langLookup = await getLanguageLookup(tenantId);
+    const getStrength = await buildBatchStrengthHelper(tenantId, batchCodes, langLookup);
     const questions = form.questions || [];
     const partAQs = questions.filter((q) => q.part === 'A' && q.fieldType === 'score').sort((a, b) => a.sortOrder - b.sortOrder);
     const partBQs = questions.filter((q) => q.part === 'B' && q.fieldType === 'score').sort((a, b) => a.sortOrder - b.sortOrder);
@@ -665,7 +761,7 @@ const getConsolidatedReport = async (req, res, next) => {
       for (const batchCode of batchCodes) {
         const staffBatchResponses = responses.filter((r) => r.staffId === staff.staffId && r.batchCode === batchCode);
         const responseCount = staffBatchResponses.length;
-        const strength = strengthMap.get(batchCode) || 0;
+        const strength = getStrength(batchCode, staff);
         const partAScores = partAQs.map((q) => {
           const scores = staffBatchResponses.map((r) => (r.answers || []).find((a) => a.fieldId === q.fieldId)?.score).filter((v) => v != null);
           return scores.length ? Math.round((scores.reduce((s, v) => s + v, 0) / scores.length) * 100) / 100 : null;
@@ -1039,8 +1135,8 @@ const getConsolidatedStaffReport = async (req, res, next) => {
 
     // ── Batch strength lookup ─────────────────────────────────────────────────
     const allBatchCodes = [...new Set(responses.map((r) => r.batchCode))];
-    const strengthAgg = await StudentProfile.aggregate([{ $match: { tenantId, batchCode: { $in: allBatchCodes }, status: 'ACTIVE', isdeleted: false } }, { $group: { _id: '$batchCode', count: { $sum: 1 } } }]);
-    const strengthMap = new Map(strengthAgg.map((s) => [s._id, s.count]));
+    const langLookup = await getLanguageLookup(tenantId);
+    const getStrength = await buildBatchStrengthHelper(tenantId, allBatchCodes, langLookup);
     const consolidatedBatches = allBatchCodes.length ? await Batch.find({ tenantId, batchCode: { $in: allBatchCodes } }, { batchCode: 1, batchName: 1 }).lean() : [];
     const consolidatedBatchNameMap = new Map(consolidatedBatches.map((b) => [b.batchCode, b.batchName]));
 
@@ -1065,7 +1161,7 @@ const getConsolidatedStaffReport = async (req, res, next) => {
           batchCode: resp.batchCode,
           batchName: consolidatedBatchNameMap.get(resp.batchCode) || null,
           phase,
-          strength: strengthMap.get(resp.batchCode) || 0,
+          strength: getStrength(resp.batchCode, staffAssignment),
           responses: []
         });
       }

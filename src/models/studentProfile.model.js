@@ -76,6 +76,8 @@ const StudentProfileSchema = new mongoose.Schema(
     currentAcademicYear: { type: String, required: false, trim: true, default: null, index: true },
     yearNo: { type: Number, required: false, default: 1 },
     classNo: { type: Number, required: false, default: null },
+    languageSubjectId: { type: String, trim: true, default: null, index: true },
+    languageSubjectName: { type: String, trim: true, default: null },
     ayHistory: { type: [ayHistorySchema], required: false, default: [] },
     boardExams: { type: [boardExamSchema], default: [] },
     studentRpa: { type: [String], default: [] },

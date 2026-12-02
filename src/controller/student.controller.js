@@ -287,7 +287,9 @@ const viewProfile = async (req, res, next) => {
         studentRpa: profile.studentRpa || [],
         boardExams: profile.boardExams || [],
         classNo: profile.classNo || null,
-        batchCode: profile.batchCode || null
+        batchCode: profile.batchCode || null,
+        languageSubjectId: profile.languageSubjectId || null,
+        languageSubjectName: profile.languageSubjectName || null
       },
       program: {
         programName: profile.programName,
@@ -1491,6 +1493,25 @@ const updateBasicDetails = async (req, res, next) => {
       parentNames['student.parentName'] = fatherName || motherName || null;
       Object.assign(profileUpdate, parentNames);
     }
+    if (req.body.languageSubjectId !== undefined || req.body.languageSubjectName !== undefined) {
+      let langId = safeTrim(req.body.languageSubjectId) || null;
+      let langName = safeTrim(req.body.languageSubjectName) || null;
+      if (langId && !langName) {
+        const subj = await Subject.findOne({ _id: langId, tenantId, isdeleted: false }, { subjectName: 1 }).lean();
+        if (subj) langName = subj.subjectName;
+      } else if (langName && !langId) {
+        const subj = await Subject.findOne(
+          { tenantId, subjectName: new RegExp(`^${escapeRegex(langName)}$`, 'i'), isdeleted: false },
+          { _id: 1, subjectName: 1 }
+        ).lean();
+        if (subj) {
+          langId = String(subj._id);
+          langName = subj.subjectName;
+        }
+      }
+      profileUpdate.languageSubjectId = langId;
+      profileUpdate.languageSubjectName = langName;
+    }
     if (Object.keys(profileUpdate).length > 0) {
       await StudentProfile.updateOne({ tenantId, studentId }, { $set: profileUpdate });
     }
@@ -1974,6 +1995,12 @@ const bulkUpdateStudents = async (req, res, next) => {
     let successCount = 0;
     let failedCount = 0;
     const errors = [];
+    const langSubjects = await Subject.find(
+      { tenantId, subjectName: /^(tamil|hindi)$/i, isdeleted: false },
+      { _id: 1, subjectName: 1, subjectCode: 1 }
+    ).lean();
+    const langById = new Map(langSubjects.map((ls) => [String(ls._id), ls]));
+    const langByName = new Map(langSubjects.map((ls) => [safeTrim(ls.subjectName).toLowerCase(), ls]));
     for (const s of students) {
       const admissionNo = safeTrim(s['Enrolment Number'] || s['Admission No'] || s.admissionNo || '');
       if (!admissionNo) {
@@ -1992,6 +2019,15 @@ const bulkUpdateStudents = async (req, res, next) => {
       if (safeTrim(s['Parent Name'] || s.parentName)) profileUpdate['student.parentName'] = safeTrim(s['Parent Name'] || s.parentName);
       if (safeTrim(s['Parent Mobile'] || s.parentMobile)) profileUpdate['student.parentPhone'] = safeTrim(s['Parent Mobile'] || s.parentMobile);
       if (safeTrim(s['School ID'] || s.studentSchoolId)) profileUpdate.studentSchoolId = safeTrim(s['School ID'] || s.studentSchoolId);
+      const rawLangId = safeTrim(s.languageSubjectId || '');
+      const rawLangName = safeTrim(s['Language'] || s.language || s.languageSubjectName || '');
+      if (rawLangId || rawLangName) {
+        const matched =
+          (rawLangId && langById.get(rawLangId)) ||
+          (rawLangName && langByName.get(rawLangName.toLowerCase()));
+        profileUpdate.languageSubjectId = matched ? String(matched._id) : rawLangId || null;
+        profileUpdate.languageSubjectName = matched ? matched.subjectName : rawLangName || null;
+      }
       if (!Object.keys(profileUpdate).length) {
         failedCount++;
         errors.push({ admissionNo, reason: 'No fields to update' });
