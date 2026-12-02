@@ -73,6 +73,41 @@ export const mapScholarshipRecord = (tenantId, d) => ({
   studyCentre: safeTrim(d.studyCentre) || null
 });
 
+// Maps one record from the portal's exam-registrations API (GET /api/exam-registrations/...)
+// onto a ScholarshipTest document body. That API carries registration details only — no marks,
+// result status or program-offered fields — so those keys are deliberately left out here and
+// whatever the on-demand lookup already stored for them is never overwritten by the nightly sync.
+export const mapRegistrationRecord = (tenantId, d) => {
+  const firstName = safeTrim(d.firstName) || null;
+  const lastName = safeTrim(d.lastName) || null;
+  return {
+    tenantId,
+    registrationNumber: safeTrim(d.registrationNumber),
+    studentId: safeTrim(d.studentId) || null,
+    firstName,
+    lastName,
+    name: [firstName, lastName].filter(Boolean).join(' ') || null,
+    email: safeTrim(d.email) ? safeTrim(d.email).toLowerCase() : null,
+    mobileNo: safeTrim(d.mobileNo) || null,
+    dateOfBirth: toEpochOrNull(d.dateOfBirth),
+    gender: safeTrim(d.gender) || null,
+    fatherName: safeTrim(d.fatherName) || null,
+    motherName: safeTrim(d.motherName) || null,
+    address: safeTrim(d.address) || null,
+    city: safeTrim(d.city) || null,
+    state: safeTrim(d.state) || null,
+    pincode: safeTrim(d.pincode) || null,
+    schoolName: safeTrim(d.schoolName) || null,
+    className: safeTrim(d.className) || null,
+    testDate: toEpochOrNull(d.testDate),
+    testCity: safeTrim(d.testCity) || null,
+    testCentre: safeTrim(d.testCentre) || null,
+    centerCode: safeTrim(d.centerCode) || null,
+    programName: safeTrim(d.programName) || null,
+    programCode: safeTrim(d.programCode) || null
+  };
+};
+
 // Fields that count toward the "did this record actually change" diff — excludes
 // bookkeeping fields (lastSyncAt/lastSyncStatus/raw/updatedBy) that would make every record
 // look "changed" every single night regardless of the underlying data.
@@ -87,5 +122,6 @@ const DIFF_FIELDS = [
 
 export const hasScholarshipRecordChanged = (existingDoc, mapped) => {
   if (!existingDoc) return true;
-  return DIFF_FIELDS.some((f) => (existingDoc[f] ?? null) !== (mapped[f] ?? null));
+  // Only compare fields the incoming record actually carries (the registrations API has no result fields).
+  return DIFF_FIELDS.some((f) => f in mapped && (existingDoc[f] ?? null) !== (mapped[f] ?? null));
 };

@@ -15,6 +15,7 @@ const rv = requirePermission('reports:view');
 routes.post('/admission/registration', validatetoken, rv, admissionReCtrl.getRegistrationReport);
 routes.post('/admission/registration/filters', validatetoken, rv, admissionReCtrl.getRegistrationReportFilters);
 routes.post('/admission/enrollment', validatetoken, rv, admissionReCtrl.getEnrollmentReport);
+routes.post('/admission/enrollment/filters', validatetoken, rv, admissionReCtrl.getEnrollmentReportFilters);
 routes.post('/admission/snj', validatetoken, rv, admissionReCtrl.getSnjReport);
 routes.post('/admission/analysis', validatetoken, rv, admissionReCtrl.getAdmissionAnalysisReport);
 
