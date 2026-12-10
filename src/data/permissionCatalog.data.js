@@ -91,7 +91,8 @@ export const PERMISSION_MODULES = [
   { module: 'notification', label: 'Notification', actions: ['list', 'markRead', 'markAllRead', 'remove'] },
 
   { module: 'admission', label: 'Admission', actions: ['list', 'view', 'create', 'update', 'submitForApproval', 'approve', 'reject', 'export', 'bulkUpload', 'review'] },
-  { module: 'accounts', label: 'Accounts', actions: ['listPayments', 'addPayment', 'listCheques', 'reconcileCheque', 'chequeExtension', 'chequeReplacement', 'depositBatch', 'listNeft', 'updateNeftStatus'] }
+  { module: 'accounts', label: 'Accounts', actions: ['listPayments', 'addPayment', 'listCheques', 'reconcileCheque', 'chequeExtension', 'chequeReplacement', 'depositBatch', 'listNeft', 'updateNeftStatus'] },
+  { module: 'edp', label: 'EDP', actions: ['list', 'view', 'create', 'edit', 'delete', 'export', 'audit'] }
 ];
 
 // Screen dependencies: granting the key on the left requires the screen to also call an endpoint
@@ -99,7 +100,13 @@ export const PERMISSION_MODULES = [
 // normalizePermissions() in user.controller.js auto-includes these whenever the trigger key is granted,
 // so an admin never has to remember the pairing manually.
 export const PERMISSION_DEPENDENCIES = {
-  'admission:create': ['orgFeePlan:list', 'orgCenter:list', 'orgProgram:list', 'admission:list']
+  'admission:create': ['orgFeePlan:list', 'orgCenter:list', 'orgProgram:list', 'admission:list'],
+  'edp:view': ['edp:list'],
+  'edp:create': ['edp:list'],
+  'edp:edit': ['edp:list', 'edp:view'],
+  'edp:delete': ['edp:list'],
+  'edp:export': ['edp:list', 'edp:view'],
+  'edp:audit': ['edp:list', 'edp:view']
 };
 
 // Granted to every non-admin user unconditionally (isAdmin already bypasses everything) —
