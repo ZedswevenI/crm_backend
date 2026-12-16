@@ -10,6 +10,7 @@ import Batch from '../models/batch.model.js';
 import Payment from '../models/admissionpayments.model.js';
 import Program from '../models/program.model.js';
 import Subject from '../models/subject.model.js';
+import { getLanguageLookup } from './feedback.controller.js';
 import Assignment from '../models/assignment.model.js';
 import AssignmentQns from '../models/assingmentQns.model.js';
 import ExamCategory from '../models/examcategory.model.js';
@@ -1178,23 +1179,31 @@ const getStudentProfileView = async (req, res, next) => {
       await Promise.all([FeedbackForm.updateMany({ tenantId, isdeleted: false, status: 'DRAFT', startDate: { $lte: now } }, { $set: { status: 'ACTIVE' } }), FeedbackForm.updateMany({ tenantId, isdeleted: false, status: 'ACTIVE', endDate: { $lt: now } }, { $set: { status: 'CLOSED' } })]);
 
       // Fetch all active forms for this batch
-      const activeForms = await FeedbackForm.find(
-        {
-          tenantId,
-          isdeleted: false,
-          status: 'ACTIVE',
-          assignedBatches: batchCode
-        },
-        { _id: 1, staffAssignments: 1 }
-      ).lean();
+      const [activeForms, langLookup] = await Promise.all([
+        FeedbackForm.find(
+          {
+            tenantId,
+            isdeleted: false,
+            status: 'ACTIVE',
+            assignedBatches: batchCode
+          },
+          { _id: 1, category: 1, staffAssignments: 1 }
+        ).lean(),
+        getLanguageLookup(tenantId)
+      ]);
 
-      feedbackFormCount = activeForms.length;
+      const visibleForms = activeForms.filter((form) => {
+        if (form.category !== 'STAFF') return true;
+        return (form.staffAssignments || []).some((s) => langLookup.matchesStudentLanguage(s, student.languageSubjectId, student.languageSubjectName));
+      });
+
+      feedbackFormCount = visibleForms.length;
 
       if (feedbackFormCount > 0) {
         const studentId = student.studentId;
 
         // Fetch all responses this student has already submitted
-        const formIds = activeForms.map((f) => f._id);
+        const formIds = visibleForms.map((f) => f._id);
         const submitted = await FeedbackResponse.find({ tenantId, formId: { $in: formIds }, studentId, isdeleted: false }, { formId: 1, staffId: 1 }).lean();
 
         // Group by formId -> set of rated staffIds
@@ -1205,9 +1214,9 @@ const getStudentProfileView = async (req, res, next) => {
           if (r.staffId) submittedMap.get(fid).add(r.staffId);
         });
 
-        // feedbackEnabled = true only if at least one form has pending staff
-        feedbackEnabled = activeForms.some((form) => {
-          const staffList = form.staffAssignments || [];
+        // feedbackEnabled = true only if at least one form has pending staff (filtered by student's Lan 2)
+        feedbackEnabled = visibleForms.some((form) => {
+          const staffList = (form.staffAssignments || []).filter((s) => langLookup.matchesStudentLanguage(s, student.languageSubjectId, student.languageSubjectName));
           const ratedStaff = submittedMap.get(form._id.toString()) || new Set();
           // If no staff assignments, check if student submitted at all
           if (!staffList.length) return !submittedMap.has(form._id.toString());

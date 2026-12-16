@@ -1344,6 +1344,8 @@ const getStaffRemarksReport = async (req, res, next) => {
   }
 };
 
+export { getLanguageLookup };
+
 export default {
   createTemplate,
   listTemplates,
