@@ -92,7 +92,10 @@ export const PERMISSION_MODULES = [
 
   { module: 'admission', label: 'Admission', actions: ['list', 'view', 'create', 'update', 'submitForApproval', 'approve', 'reject', 'export', 'bulkUpload', 'review'] },
   { module: 'accounts', label: 'Accounts', actions: ['listPayments', 'addPayment', 'listCheques', 'reconcileCheque', 'chequeExtension', 'chequeReplacement', 'depositBatch', 'listNeft', 'updateNeftStatus'] },
-  { module: 'edp', label: 'EDP', actions: ['list', 'view', 'create', 'edit', 'delete', 'export', 'audit'] }
+  { module: 'edpQuestionPaper', label: 'EDP - Question paper', actions: ['list', 'view', 'create', 'edit', 'delete', 'export'] },
+  { module: 'edpAssignment', label: 'EDP - Assignment', actions: ['list', 'view', 'create', 'edit', 'delete', 'export'] },
+  { module: 'edpBooks', label: 'EDP - Books', actions: ['list', 'view', 'create', 'edit', 'delete', 'export'] },
+  { module: 'edpFrontPage', label: 'EDP - Front Page', actions: ['list', 'view', 'create', 'edit', 'delete', 'export'] }
 ];
 
 // Screen dependencies: granting the key on the left requires the screen to also call an endpoint
@@ -106,7 +109,31 @@ export const PERMISSION_DEPENDENCIES = {
   'edp:edit': ['edp:list', 'edp:view'],
   'edp:delete': ['edp:list'],
   'edp:export': ['edp:list', 'edp:view'],
-  'edp:audit': ['edp:list', 'edp:view']
+  'edp:audit': ['edp:list', 'edp:view'],
+  'edpQuestionPaper:list': ['edp:list'],
+  'edpQuestionPaper:view': ['edpQuestionPaper:list', 'edp:view'],
+  'edpQuestionPaper:create': ['edpQuestionPaper:list', 'edp:create'],
+  'edpQuestionPaper:edit': ['edpQuestionPaper:list', 'edp:edit'],
+  'edpQuestionPaper:delete': ['edpQuestionPaper:list', 'edp:delete'],
+  'edpQuestionPaper:export': ['edpQuestionPaper:list', 'edp:export'],
+  'edpAssignment:list': ['edp:list'],
+  'edpAssignment:view': ['edpAssignment:list', 'edp:view'],
+  'edpAssignment:create': ['edpAssignment:list', 'edp:create'],
+  'edpAssignment:edit': ['edpAssignment:list', 'edp:edit'],
+  'edpAssignment:delete': ['edpAssignment:list', 'edp:delete'],
+  'edpAssignment:export': ['edpAssignment:list', 'edp:export'],
+  'edpBooks:list': ['edp:list'],
+  'edpBooks:view': ['edpBooks:list', 'edp:view'],
+  'edpBooks:create': ['edpBooks:list', 'edp:create'],
+  'edpBooks:edit': ['edpBooks:list', 'edp:edit'],
+  'edpBooks:delete': ['edpBooks:list', 'edp:delete'],
+  'edpBooks:export': ['edpBooks:list', 'edp:export'],
+  'edpFrontPage:list': ['edp:list'],
+  'edpFrontPage:view': ['edpFrontPage:list', 'edp:view'],
+  'edpFrontPage:create': ['edpFrontPage:list', 'edp:create'],
+  'edpFrontPage:edit': ['edpFrontPage:list', 'edp:edit'],
+  'edpFrontPage:delete': ['edpFrontPage:list', 'edp:delete'],
+  'edpFrontPage:export': ['edpFrontPage:list', 'edp:export']
 };
 
 // Granted to every non-admin user unconditionally (isAdmin already bypasses everything) —

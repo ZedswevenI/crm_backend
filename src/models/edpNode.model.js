@@ -37,9 +37,12 @@ const EdpNodeSchema = new mongoose.Schema(
     type: {
       type: String,
       required: true,
-      enum: ['folder', 'document'],
+      enum: ['folder', 'document', 'pdf', 'word', 'image'],
       index: true,
     },
+    mimeType: { type: String, default: '' },
+    originalExt: { type: String, default: '' },
+    fileSize: { type: Number, default: 0 },
     name: { type: String, required: true, trim: true },
     parentId: { type: String, default: null, index: true },
     frontPageId: { type: String, default: '' },

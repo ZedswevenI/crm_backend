@@ -8,6 +8,7 @@ import mammoth from 'mammoth';
 import constants from '../helpers/constants.js';
 import EdpNode from '../models/edpNode.model.js';
 import { encryptContent, decryptContent, mirrorEncryptedBackup } from '../helpers/edpStorage.helper.js';
+import { preprocessDocxOmml, hydrateEdpMathMarkers, convertWmfEmfImagesToPng } from '../helpers/ommlToLatex.helper.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -35,6 +36,42 @@ async function buildBreadcrumbs(tenantId, category, parentId) {
   }
   return crumbs;
 }
+
+export const listFolders = async (req, res) => {
+  try {
+    const tenantId = pickTid(req);
+    const category = safeTrim(req.body?.category);
+    if (!VALID_CATEGORIES.has(category)) {
+      return res.status(constants.HTTPS_BAD_REQUEST).json({ status: false, message: 'Invalid EDP category.' });
+    }
+
+    const rawFolders = await EdpNode.find(
+      { tenantId, category, type: 'folder', isdeleted: false },
+      { nodeId: 1, name: 1, parentId: 1 }
+    ).lean();
+
+    const byId = new Map(rawFolders.map((f) => [f.nodeId, f]));
+    const buildPath = (f) => {
+      const parts = [];
+      let cur = f;
+      const seen = new Set();
+      while (cur && !seen.has(cur.nodeId)) {
+        seen.add(cur.nodeId);
+        parts.unshift(cur.name);
+        cur = cur.parentId ? byId.get(cur.parentId) : null;
+      }
+      return parts.join(' / ');
+    };
+
+    const folders = rawFolders
+      .map((f) => ({ nodeId: f.nodeId, name: f.name, parentId: f.parentId || null, path: buildPath(f) }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    return res.status(constants.HTTPS_SUCCESS).json({ status: true, data: { folders } });
+  } catch (err) {
+    return res.status(constants.HTTPS_INTERNAL_ERROR).json({ status: false, message: err?.message || 'Failed to list folders.' });
+  }
+};
 
 export const listNodes = async (req, res) => {
   try {
@@ -435,12 +472,35 @@ export const moveNode = async (req, res) => {
     const doc = await EdpNode.findOne({ nodeId, tenantId, isdeleted: false });
     if (!doc) return res.status(404).json({ status: false, message: 'Item not found.' });
 
+    if (targetParentId) {
+      const targetFolder = await EdpNode.findOne({ nodeId: targetParentId, tenantId, category: doc.category, type: 'folder', isdeleted: false }).lean();
+      if (!targetFolder) {
+        return res.status(constants.HTTPS_BAD_REQUEST).json({ status: false, message: 'Target folder not found.' });
+      }
+      if (doc.type === 'folder') {
+        // Prevent moving a folder into one of its own descendants
+        let cur = targetFolder;
+        const seen = new Set();
+        while (cur?.parentId && !seen.has(cur.parentId)) {
+          if (cur.parentId === nodeId) {
+            return res.status(constants.HTTPS_BAD_REQUEST).json({ status: false, message: 'Cannot move a folder into its own subfolder.' });
+          }
+          seen.add(cur.parentId);
+          cur = await EdpNode.findOne({ nodeId: cur.parentId, tenantId, isdeleted: false }, { parentId: 1 }).lean();
+        }
+      }
+    }
+
     doc.parentId = targetParentId;
     doc.updatedBy = pickUid(req);
     doc.auditLogs.push({ action: 'move', userId: pickUid(req), userName: pickUname(req), detail: `Moved to ${targetParentId || 'root'}` });
     await doc.save();
 
-    return res.status(constants.HTTPS_SUCCESS).json({ status: true, message: 'Moved successfully.' });
+    return res.status(constants.HTTPS_SUCCESS).json({
+      status: true,
+      message: 'Moved successfully.',
+      data: { nodeId: doc.nodeId, parentId: doc.parentId || null },
+    });
   } catch (err) {
     return res.status(constants.HTTPS_INTERNAL_ERROR).json({ status: false, message: err?.message || 'Failed to move item.' });
   }
@@ -491,8 +551,13 @@ export const importDocument = async (req, res) => {
     let html = '';
 
     if (ext === '.docx') {
-      const result = await mammoth.convertToHtml({ buffer: file.buffer });
-      html = result.value || '';
+      const preppedBuffer = preprocessDocxOmml(file.buffer);
+      const result = await mammoth.convertToHtml(
+        { buffer: preppedBuffer },
+        { styleMap: ['u => u', 'strike => s'] }
+      );
+      html = hydrateEdpMathMarkers(result.value || '');
+      html = await convertWmfEmfImagesToPng(html);
     } else if (ext === '.html' || ext === '.htm') {
       html = file.buffer.toString('utf8');
     } else if (ext === '.txt') {
@@ -512,6 +577,242 @@ export const importDocument = async (req, res) => {
     });
   } catch (err) {
     return res.status(constants.HTTPS_INTERNAL_ERROR).json({ status: false, message: err?.message || 'Failed to import document.' });
+  }
+};
+
+export const importPdf = async (req, res) => {
+  try {
+    const file = req.file;
+    if (!file) {
+      return res.status(constants.HTTPS_BAD_REQUEST).json({ status: false, message: 'No PDF file uploaded.' });
+    }
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (ext !== '.pdf' && file.mimetype !== 'application/pdf') {
+      return res.status(constants.HTTPS_BAD_REQUEST).json({ status: false, message: 'Please upload a valid .pdf file.' });
+    }
+
+    const tenantId = pickTid(req);
+    const category = safeTrim(req.body?.category);
+    const parentId = req.body?.parentId ? safeTrim(req.body.parentId) : null;
+    if (!VALID_CATEGORIES.has(category)) {
+      return res.status(constants.HTTPS_BAD_REQUEST).json({ status: false, message: 'Invalid EDP category.' });
+    }
+
+    const name = safeTrim(req.body?.name) || path.basename(file.originalname || 'Document.pdf', ext);
+    const uid = pickUid(req);
+    const uname = pickUname(req);
+    const nodeId = newId();
+    const base64Pdf = file.buffer.toString('base64');
+    const enc = encryptContent(base64Pdf);
+
+    const backup = await mirrorEncryptedBackup({
+      tenantId,
+      category,
+      nodeId,
+      name,
+      version: 1,
+      encryptedPayload: enc,
+    });
+
+    const doc = await EdpNode.create({
+      nodeId,
+      tenantId,
+      category,
+      type: 'pdf',
+      mimeType: 'application/pdf',
+      fileSize: file.size || file.buffer.length,
+      name,
+      parentId,
+      encryptedContent: enc.encryptedContent,
+      iv: enc.iv,
+      authTag: enc.authTag,
+      version: 1,
+      versions: [
+        {
+          version: 1,
+          encryptedContent: enc.encryptedContent,
+          iv: enc.iv,
+          authTag: enc.authTag,
+          savedBy: uid,
+          note: 'Imported PDF',
+        },
+      ],
+      backupStatus: backup,
+      auditLogs: [{ action: 'import_pdf', userId: uid, userName: uname, detail: `Uploaded PDF (${file.size} bytes)` }],
+      createdBy: uid,
+      updatedBy: uid,
+    });
+
+    return res.status(constants.HTTPS_SUCCESS).json({
+      status: true,
+      message: 'PDF uploaded, encrypted & backed up.',
+      data: { nodeId: doc.nodeId, name: doc.name, version: doc.version, backupStatus: doc.backupStatus },
+    });
+  } catch (err) {
+    return res.status(constants.HTTPS_INTERNAL_ERROR).json({ status: false, message: err?.message || 'Failed to upload PDF.' });
+  }
+};
+
+export const viewPdf = async (req, res) => {
+  try {
+    const tenantId = pickTid(req);
+    const nodeId = safeTrim(req.params?.nodeId);
+    const doc = await EdpNode.findOne({ nodeId, tenantId, type: 'pdf', isdeleted: false });
+    if (!doc) return res.status(404).json({ status: false, message: 'PDF not found.' });
+
+    const base64Pdf = decryptContent({
+      encryptedContent: doc.encryptedContent,
+      iv: doc.iv,
+      authTag: doc.authTag,
+    });
+    const pdfBuf = Buffer.from(base64Pdf, 'base64');
+    const safeName = doc.name.replace(/[^a-z0-9_\-\s.]/gi, '_');
+    const disp = req.query?.download === '1' ? 'attachment' : 'inline';
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${disp}; filename="${safeName}.pdf"`);
+    return res.send(pdfBuf);
+  } catch (err) {
+    return res.status(constants.HTTPS_INTERNAL_ERROR).json({ status: false, message: err?.message || 'Failed to read PDF.' });
+  }
+};
+
+const FILE_TYPE_META = {
+  '.pdf': { type: 'pdf', mime: 'application/pdf' },
+  '.docx': { type: 'word', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  '.doc': { type: 'word', mime: 'application/msword' },
+  '.png': { type: 'image', mime: 'image/png' },
+  '.jpg': { type: 'image', mime: 'image/jpeg' },
+  '.jpeg': { type: 'image', mime: 'image/jpeg' },
+  '.webp': { type: 'image', mime: 'image/webp' },
+  '.gif': { type: 'image', mime: 'image/gif' },
+  '.bmp': { type: 'image', mime: 'image/bmp' },
+};
+
+export const uploadFile = async (req, res) => {
+  try {
+    const files = Array.isArray(req.files) && req.files.length ? req.files : req.file ? [req.file] : [];
+    if (!files.length) {
+      return res.status(constants.HTTPS_BAD_REQUEST).json({ status: false, message: 'No file uploaded.' });
+    }
+
+    const tenantId = pickTid(req);
+    const category = safeTrim(req.body?.category);
+    const parentId = req.body?.parentId ? safeTrim(req.body.parentId) : null;
+    if (!VALID_CATEGORIES.has(category)) {
+      return res.status(constants.HTTPS_BAD_REQUEST).json({ status: false, message: 'Invalid EDP category.' });
+    }
+
+    const uid = pickUid(req);
+    const uname = pickUname(req);
+    const created = [];
+
+    for (const file of files) {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const meta = FILE_TYPE_META[ext];
+      if (!meta) {
+        return res.status(constants.HTTPS_BAD_REQUEST).json({
+          status: false,
+          message: `Unsupported file "${file.originalname}". Allowed: Word (.doc/.docx), PDF (.pdf), Image (.png/.jpg/.jpeg/.webp/.gif/.bmp).`,
+        });
+      }
+
+      const name = path.basename(file.originalname || `File${ext}`, ext);
+      const nodeId = newId();
+      const enc = encryptContent(file.buffer.toString('base64'));
+      const backup = await mirrorEncryptedBackup({
+        tenantId,
+        category,
+        nodeId,
+        name,
+        version: 1,
+        encryptedPayload: enc,
+      });
+
+      const doc = await EdpNode.create({
+        nodeId,
+        tenantId,
+        category,
+        type: meta.type,
+        mimeType: file.mimetype || meta.mime,
+        originalExt: ext,
+        fileSize: file.size || file.buffer.length,
+        name,
+        parentId,
+        encryptedContent: enc.encryptedContent,
+        iv: enc.iv,
+        authTag: enc.authTag,
+        version: 1,
+        versions: [
+          {
+            version: 1,
+            encryptedContent: enc.encryptedContent,
+            iv: enc.iv,
+            authTag: enc.authTag,
+            savedBy: uid,
+            note: `Uploaded ${meta.type.toUpperCase()} (${ext})`,
+          },
+        ],
+        backupStatus: backup,
+        auditLogs: [
+          {
+            action: 'upload_file',
+            userId: uid,
+            userName: uname,
+            detail: `Uploaded ${file.originalname} (${file.size} bytes)`,
+          },
+        ],
+        createdBy: uid,
+        updatedBy: uid,
+      });
+
+      created.push({
+        nodeId: doc.nodeId,
+        name: doc.name,
+        type: doc.type,
+        originalExt: doc.originalExt,
+        fileSize: doc.fileSize,
+        backupStatus: doc.backupStatus,
+      });
+    }
+
+    return res.status(constants.HTTPS_SUCCESS).json({
+      status: true,
+      message: `${created.length} file(s) uploaded, encrypted & backed up.`,
+      data: created,
+    });
+  } catch (err) {
+    return res.status(constants.HTTPS_INTERNAL_ERROR).json({ status: false, message: err?.message || 'Failed to upload file.' });
+  }
+};
+
+export const downloadOrViewFile = async (req, res) => {
+  try {
+    const tenantId = pickTid(req);
+    const nodeId = safeTrim(req.params?.nodeId);
+    const doc = await EdpNode.findOne({
+      nodeId,
+      tenantId,
+      type: { $in: ['pdf', 'word', 'image'] },
+      isdeleted: false,
+    });
+    if (!doc) return res.status(404).json({ status: false, message: 'File not found.' });
+
+    const base64 = decryptContent({
+      encryptedContent: doc.encryptedContent,
+      iv: doc.iv,
+      authTag: doc.authTag,
+    });
+    const buf = Buffer.from(base64, 'base64');
+    const ext = doc.originalExt || (doc.type === 'pdf' ? '.pdf' : doc.type === 'word' ? '.docx' : '.png');
+    const safeName = doc.name.replace(/[^a-z0-9_\-\s.]/gi, '_');
+    const disp = req.query?.download === '1' || doc.type === 'word' ? 'attachment' : 'inline';
+
+    res.setHeader('Content-Type', doc.mimeType || FILE_TYPE_META[ext]?.mime || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `${disp}; filename="${safeName}${ext}"`);
+    return res.send(buf);
+  } catch (err) {
+    return res.status(constants.HTTPS_INTERNAL_ERROR).json({ status: false, message: err?.message || 'Failed to read file.' });
   }
 };
 
@@ -652,6 +953,7 @@ export const downloadBackup = async (req, res) => {
 
 export default {
   listNodes,
+  listFolders,
   listFrontPages,
   createFolder,
   createDocument,
@@ -662,6 +964,10 @@ export default {
   moveNode,
   deleteNode,
   importDocument,
+  importPdf,
+  viewPdf,
+  uploadFile,
+  downloadOrViewFile,
   exportDocx,
   downloadBackup,
 };
