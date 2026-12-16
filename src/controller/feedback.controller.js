@@ -10,12 +10,13 @@ import { triggerCommunicationEventSafe } from '../services/communicationEvent.se
 const pickTenantId = (req) => (req.body?.entiId || req.body?.tenantId || '').toString().trim();
 const safeTrim = (v) => (v === null || v === undefined ? '' : String(v)).trim();
 
-const isLan2Subject = (s) => /^(tamil|hindi)$/i.test(safeTrim(s?.subjectName));
+const normalizeSubjectBase = (name) => safeTrim(name).replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+const isLan2Subject = (s) => /^(tamil|hindi)$/i.test(normalizeSubjectBase(s?.subjectName));
 
 const getLanguageLookup = async (tenantId) => {
   // English is common to all students; Lan 2 is Tamil or Hindi only.
   const langSubjects = await Subject.find(
-    { tenantId, isdeleted: false, subjectName: /^(tamil|hindi)$/i },
+    { tenantId, isdeleted: false, subjectName: /^(tamil|hindi)(\s*\([^)]*\))?$/i },
     { _id: 1, subjectName: 1, subjectCode: 1 }
   ).lean();
   const langIdSet = new Set(langSubjects.map((s) => String(s._id)));
@@ -30,8 +31,8 @@ const getLanguageLookup = async (tenantId) => {
     if (!isLanguageAssignment(sa)) return true;
     if (!studentLangId && !studentLangName) return true;
     if (studentLangId && sa?.subjectId && String(sa.subjectId) === String(studentLangId)) return true;
-    const sName = safeTrim(studentLangName).toLowerCase();
-    if (sName && sa?.subjectName && safeTrim(sa.subjectName).toLowerCase() === sName) return true;
+    const sName = normalizeSubjectBase(studentLangName);
+    if (sName && sa?.subjectName && normalizeSubjectBase(sa.subjectName) === sName) return true;
     return false;
   };
 
@@ -75,11 +76,11 @@ const buildBatchStrengthHelper = async (tenantId, batchCodes, langLookup) => {
     if (!staffAssignment || !langLookup.isLanguageAssignment(staffAssignment)) return total;
     if (!hasLangByBatch.get(batchCode)) return total;
     const targetId = staffAssignment.subjectId ? String(staffAssignment.subjectId) : null;
-    const targetName = staffAssignment.subjectName ? safeTrim(staffAssignment.subjectName).toLowerCase() : null;
+    const targetName = staffAssignment.subjectName ? normalizeSubjectBase(staffAssignment.subjectName) : null;
     const entries = entriesByBatch.get(batchCode) || [];
     let matchedCount = 0;
     for (const e of entries) {
-      if ((targetId && e.lId === targetId) || (targetName && e.lName === targetName)) {
+      if ((targetId && e.lId === targetId) || (targetName && normalizeSubjectBase(e.lName) === targetName)) {
         matchedCount += e.count;
       }
     }
