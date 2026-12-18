@@ -530,6 +530,7 @@ const getActiveFormsForStudent = async (req, res, next) => {
         const submittedStaff = submittedMap.get(f._id.toString()) || new Set();
         const visibleStaff = (f.staffAssignments || []).filter((s) => langLookup.matchesStudentLanguage(s, studentLangId, studentLangName));
         const staffPending = visibleStaff.filter((s) => !submittedStaff.has(s.staffId));
+        const fullySubmitted = visibleStaff.length > 0 ? staffPending.length === 0 : submittedMap.has(f._id.toString());
         return {
           _id: f._id,
           title: f.title,
@@ -542,10 +543,10 @@ const getActiveFormsForStudent = async (req, res, next) => {
           questions: f.questions,
           staffAssignments: visibleStaff,
           staffPending,
-          fullySubmitted: staffPending.length === 0 && visibleStaff.length > 0
+          fullySubmitted
         };
       })
-      .filter((f) => f.category !== 'STAFF' || f.staffAssignments.length > 0);
+      .filter((f) => (f.category !== 'STAFF' || f.staffAssignments.length > 0) && !f.fullySubmitted);
     return res.status(200).json({ status: true, data });
   } catch (err) {
     return next(err);
