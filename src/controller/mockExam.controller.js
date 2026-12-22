@@ -511,6 +511,8 @@ const checkAndAutoPublish = async (req, res, next) => {
 
 const listExamsForStudent = async (req, res, next) => {
   try {
+    const { validateWebSession } = await import('../helpers/webSession.helper.js');
+    if (!(await validateWebSession(req, res))) return;
     const tenantId = pickTid(req);
     const rawBatchId = safeTrim(req.body?.batchId);
     const admissionNo = safeTrim(req.body?.admissionNo);

@@ -10,6 +10,7 @@ import mockExamController from '../controller/mockExam.controller.js';
 import mockExamBatchAssignController from '../controller/mockExambatchassign.controller.js';
 import mockExamQnsController from '../controller/mockExamQns.controller.js';
 import mockExamResultController from '../controller/mockExamResult.controller.js';
+import mockExamLiveController from '../controller/mockExamLive.controller.js';
 import bookmarkController from '../controller/mockExamQnsReport.controller.js';
 import { instructionController, passageController } from '../controller/instructionpassage.controller.js';
 
@@ -112,5 +113,10 @@ routes.post('/next-code', validatetoken, requirePermission('exam:create'), mockE
 routes.post('/disable', validatetoken, requirePermission('exam:disable'), mockExamController.disableExam);
 routes.post('/enable', validatetoken, requirePermission('exam:enable'), mockExamController.enableExam);
 routes.post('/result/participant-report', validatetoken, requirePermission('exam:view'), mockExamResultController.getParticipantReport);
+
+routes.post('/live/heartbeat', mockExamLiveController.heartbeat);
+routes.post('/live/pause', mockExamLiveController.pauseFromClient);
+routes.post('/live/list', validatetoken, requirePermission('exam:view'), mockExamLiveController.listLiveSessions);
+routes.post('/live/control', validatetoken, requirePermission('exam:view'), mockExamLiveController.controlLiveSession);
 
 export default routes;

@@ -149,9 +149,67 @@ const uploadImage = async (req, res) => {
 // ─── GET IMAGE ────────────────────────────────────────────────────────────────
 const getImage = async (req, res) => {
   try {
-    const key = extractKey(req.query?.url || req.body?.url || '');
+    const rawUrl = safeTrim(req.query?.url || req.body?.url || '');
+    const key = extractKey(rawUrl);
     if (!key) return res.status(400).json({ status: false, message: 'key is required' });
+
+    if (req.body?.asBase64 === true) {
+      if (BUCKET) {
+        try {
+          const obj = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
+          const chunks = [];
+          for await (const chunk of obj.Body) {
+            chunks.push(chunk);
+          }
+          const buf = Buffer.concat(chunks);
+          const mime = obj.ContentType || (key.endsWith('.jpg') || key.endsWith('.jpeg') ? 'image/jpeg' : 'image/png');
+          return res.status(200).json({
+            status: true,
+            data: `data:${mime};base64,${buf.toString('base64')}`,
+          });
+        } catch {
+          // Fall through to direct HTTP fetch if URL is public CDN
+        }
+      }
+      if (/^https?:\/\//i.test(rawUrl)) {
+        try {
+          const resp = await fetch(rawUrl);
+          if (resp.ok) {
+            const buf = Buffer.from(await resp.arrayBuffer());
+            const mime = resp.headers.get('content-type') || 'image/png';
+            return res.status(200).json({
+              status: true,
+              data: `data:${mime};base64,${buf.toString('base64')}`,
+            });
+          }
+        } catch {
+          // Local dev fallback: ask production signer if local S3 bucket is not configured
+          const signResp = await fetch('https://portalapi.z7i.in/api/crm/exam/questions/image/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: rawUrl }),
+          });
+          if (signResp.ok) {
+            const signJson = await signResp.json();
+            const signedUrl = signJson?.url || signJson?.data?.url;
+            if (signedUrl) {
+              const imgResp = await fetch(signedUrl);
+              if (imgResp.ok) {
+                const buf = Buffer.from(await imgResp.arrayBuffer());
+                const mime = imgResp.headers.get('content-type') || 'image/png';
+                return res.status(200).json({
+                  status: true,
+                  data: `data:${mime};base64,${buf.toString('base64')}`,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
     if (!BUCKET) return res.status(500).json({ status: false, message: 'S3 bucket not configured' });
+
     const url = await getSignedUrl(s3Client, new GetObjectCommand({ Bucket: BUCKET, Key: key }), { expiresIn: 1800 });
     return res.status(200).json({ status: true, url });
   } catch (err) {
@@ -494,6 +552,8 @@ const getQuestionsByExam = async (req, res, next) => {
 
 const getQuestionsByCode = async (req, res, next) => {
   try {
+    const { validateWebSession } = await import('../helpers/webSession.helper.js');
+    if (!(await validateWebSession(req, res))) return;
     const tenantId = pickTid(req);
     const examId = safeTrim(req.body?.examId);
     const examCode = safeTrim(req.body?.examCode);

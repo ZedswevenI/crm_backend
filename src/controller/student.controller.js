@@ -390,6 +390,15 @@ const studentLogin = async (req, res, next) => {
       return res.status(constants.HTTPS_NOT_FOUND).json({ status: false, message: 'Student not found' });
     }
     const ayHistoryList = Array.isArray(student.ayHistory) ? student.ayHistory.sort((a, b) => Number(b.changedOn) - Number(a.changedOn)) : [];
+    let sessionToken = null;
+    if (req.body?.clientType === 'web') {
+      const { randomUUID } = await import('crypto');
+      sessionToken = randomUUID();
+      await StudentProfile.updateOne(
+        { _id: student._id },
+        { $set: { webSessionToken: sessionToken, webSessionAt: Date.now() } }
+      );
+    }
     const response = {
       tenantId: student.tenantId,
       studentId: student.studentId,
@@ -415,7 +424,8 @@ const studentLogin = async (req, res, next) => {
       yearNo: student.yearNo,
       classNo: student.classNo,
       ayHistory: ayHistoryList,
-      status: student.status
+      status: student.status,
+      ...(sessionToken ? { sessionToken } : {})
     };
     return res.status(constants.HTTPS_SUCCESS).json({
       status: true,

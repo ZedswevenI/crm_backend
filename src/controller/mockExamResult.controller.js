@@ -540,6 +540,8 @@ const buildSectionResults = (answers, sections, sectionTimings = {}) => {
 
 const submitResult = async (req, res, next) => {
   try {
+    const { validateWebSession } = await import('../helpers/webSession.helper.js');
+    if (!(await validateWebSession(req, res))) return;
     const tenantId = pickTid(req);
     const admissionNo = safeTrim(req.body?.admissionNo);
     const examId = safeTrim(req.body?.examId);
@@ -670,6 +672,13 @@ const submitResult = async (req, res, next) => {
         { arrayFilters: [{ 'st.admissionNo': admissionNo }] }
       );
     }
+    try {
+      const { default: MockExamLiveSession } = await import('../models/mockExamLiveSession.model.js');
+      await MockExamLiveSession.updateOne(
+        { tenantId, examId, admissionNo },
+        { $set: { status: 'completed', lastHeartbeatAt: Date.now() } }
+      );
+    } catch {}
     return res.status(200).json({
       status: true,
       message: 'Result submitted successfully',

@@ -88,6 +88,8 @@ const StudentProfileSchema = new mongoose.Schema(
       index: true
     },
     batchRemovalRemarks: { type: String, default: null, trim: true },
+    webSessionToken: { type: String, default: null },
+    webSessionAt: { type: Number, default: null },
     isdeleted: { type: Boolean, default: false, index: true },
     createdBy: { type: String, trim: true, default: null, ref: 'user' },
     updatedBy: { type: String, trim: true, default: null, ref: 'user' }
