@@ -6,6 +6,7 @@ import AssignmentQns from '../models/assingmentQns.model.js';
 import { triggerCommunicationEventSafe } from '../services/communicationEvent.service.js';
 
 const safeTrim = (v) => (v == null ? '' : String(v)).trim();
+const isObjectId = (v) => /^[0-9a-fA-F]{24}$/.test(safeTrim(v));
 const pickTid = (req) => safeTrim(req.body?.entiId || req.body?.tenantId);
 const pickUid = (req) => safeTrim(req.body?.userId || req.user?.userId);
 
@@ -49,23 +50,23 @@ const mergeQuestionDetails = (doc, qMap) => {
     ...doc,
     questionDetails: q
       ? {
-          questionType: q.questionType || null,
-          difficulty: q.difficulty || null,
-          questionHtml: q.questionHtml || null,
-          questionOptions: q.questionOptions || [],
-          correctAnswer: q.correctAnswer || null,
-          solutionHtml: q.enableSolution ? q.solutionHtml || null : null,
-          positiveMarks: q.positiveMarks ?? null,
-          negativeMarks: q.negativeMarks ?? null,
-          hasPartialMarking: q.hasPartialMarking ?? false,
-          numericMin: q.numericMin ?? null,
-          numericMax: q.numericMax ?? null,
-          topicId: q.topicId || null,
-          subTopicId: q.subTopicId || null,
-          tags: q.tags || [],
-          subjectId: q.subjectId || null,
-          passage: q.passageId ? { title: q.passageId?.title || null, passageHtml: q.passageId?.passageHtml || null } : q.passageHtml ? { title: null, passageHtml: q.passageHtml } : null
-        }
+        questionType: q.questionType || null,
+        difficulty: q.difficulty || null,
+        questionHtml: q.questionHtml || null,
+        questionOptions: q.questionOptions || [],
+        correctAnswer: q.correctAnswer || null,
+        solutionHtml: q.enableSolution ? q.solutionHtml || null : null,
+        positiveMarks: q.positiveMarks ?? null,
+        negativeMarks: q.negativeMarks ?? null,
+        hasPartialMarking: q.hasPartialMarking ?? false,
+        numericMin: q.numericMin ?? null,
+        numericMax: q.numericMax ?? null,
+        topicId: q.topicId || null,
+        subTopicId: q.subTopicId || null,
+        tags: q.tags || [],
+        subjectId: q.subjectId || null,
+        passage: q.passageId ? { title: q.passageId?.title || null, passageHtml: q.passageId?.passageHtml || null } : q.passageHtml ? { title: null, passageHtml: q.passageHtml } : null
+      }
       : null
   };
 };
@@ -81,29 +82,63 @@ const createBookmark = async (req, res, next) => {
     if (!studentId) return res.status(400).json({ status: false, message: 'studentId is required' });
     if (!questionId) return res.status(400).json({ status: false, message: 'questionId is required' });
     if (!['mockexam', 'assignment'].includes(sourceType)) return res.status(400).json({ status: false, message: 'sourceType must be mockexam or assignment' });
-    const doc = await StudentBookmark.findOneAndUpdate(
-      { tenantId, studentId, questionId, sourceType, isdeleted: false },
-      {
-        $set: {
-          note: safeTrim(req.body?.note) || null,
-          subjectId: safeTrim(req.body?.subjectId) || null,
-          examId: safeTrim(req.body?.examId) || null,
-          sectionId: safeTrim(req.body?.sectionId) || null,
-          assignmentId: safeTrim(req.body?.assignmentId) || null,
-          updatedBy: userId || null
+    const rawSubjectId = safeTrim(req.body?.subjectId);
+    const subjectId = isObjectId(rawSubjectId) ? rawSubjectId : null;
+    // Restore any soft-deleted record for the same bookmark key to avoid duplicate tombstones
+    const existingDeleted = await StudentBookmark.findOne({ tenantId, studentId, questionId, sourceType, isdeleted: true });
+    let doc = await StudentBookmark.findOne({ tenantId, studentId, questionId, sourceType, isdeleted: false });
+    if (doc) {
+      doc = await StudentBookmark.findByIdAndUpdate(
+        doc._id,
+        {
+          $set: {
+            note: safeTrim(req.body?.note) || null,
+            subjectId,
+            examId: safeTrim(req.body?.examId) || null,
+            sectionId: safeTrim(req.body?.sectionId) || null,
+            assignmentId: safeTrim(req.body?.assignmentId) || null,
+            updatedBy: userId || null
+          }
         },
-        $setOnInsert: {
-          tenantId,
-          studentId,
-          questionId,
-          sourceType,
-          bookmarkId: uuid(),
-          createdBy: userId || null,
-          isdeleted: false
-        }
-      },
-      { new: true, upsert: true }
-    );
+        { new: true }
+      );
+    } else if (existingDeleted) {
+      doc = await StudentBookmark.findByIdAndUpdate(
+        existingDeleted._id,
+        {
+          $set: {
+            isdeleted: false,
+            note: safeTrim(req.body?.note) || null,
+            subjectId,
+            examId: safeTrim(req.body?.examId) || null,
+            sectionId: safeTrim(req.body?.sectionId) || null,
+            assignmentId: safeTrim(req.body?.assignmentId) || null,
+            updatedBy: userId || null
+          }
+        },
+        { new: true }
+      );
+    } else {
+      doc = await StudentBookmark.create({
+        tenantId,
+        studentId,
+        questionId,
+
+
+
+
+        sourceType,
+        bookmarkId: uuid(),
+        note: safeTrim(req.body?.note) || null,
+        subjectId,
+        examId: safeTrim(req.body?.examId) || null,
+        sectionId: safeTrim(req.body?.sectionId) || null,
+        assignmentId: safeTrim(req.body?.assignmentId) || null,
+        createdBy: userId || null,
+        updatedBy: userId || null,
+        isdeleted: false
+      });
+    }
 
     return res.status(200).json({ status: true, message: 'Bookmarked successfully', data: doc });
   } catch (err) {
@@ -119,14 +154,32 @@ const deleteBookmark = async (req, res, next) => {
     const bookmarkId = safeTrim(req.body?.bookmarkId);
     const questionId = safeTrim(req.body?.questionId);
     const studentId = safeTrim(req.body?.studentId);
+    const sourceType = safeTrim(req.body?.sourceType) || null;
     if (!tenantId) return res.status(400).json({ status: false, message: 'tenantId is required' });
     const query = { tenantId, isdeleted: false };
     if (bookmarkId) query.bookmarkId = bookmarkId;
     else if (questionId && studentId) {
       query.questionId = questionId;
       query.studentId = studentId;
+      if (sourceType && ['mockexam', 'assignment'].includes(sourceType)) {
+        query.sourceType = sourceType;
+      }
     } else return res.status(400).json({ status: false, message: 'bookmarkId or (questionId + studentId) is required' });
-    const doc = await StudentBookmark.findOneAndUpdate(query, { $set: { isdeleted: true, updatedBy: userId || null } }, { new: true });
+    const active = await StudentBookmark.findOne(query).lean();
+    if (!active) return res.status(404).json({ status: false, message: 'Bookmark not found' });
+    // Clear any stale soft-deleted copy for the same unique key before soft-deleting
+    await StudentBookmark.deleteMany({
+      tenantId: active.tenantId,
+      studentId: active.studentId,
+      questionId: active.questionId,
+      sourceType: active.sourceType,
+      isdeleted: true
+    });
+    const doc = await StudentBookmark.findByIdAndUpdate(
+      active._id,
+      { $set: { isdeleted: true, updatedBy: userId || null } },
+      { new: true }
+    );
     if (!doc) return res.status(404).json({ status: false, message: 'Bookmark not found' });
     return res.status(200).json({ status: true, message: 'Bookmark removed' });
   } catch (err) {
