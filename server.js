@@ -18,7 +18,8 @@ const parsed = (process.env.ALLOWED_ORIGINS || '')
   .map((s) => s.trim())
   .filter(Boolean);
 const devDefaults = ['http://localhost:4200', 'http://127.0.0.1:4200'];
-const allowedOrigins = parsed.length ? parsed : process.env.NODE_ENV === 'production' ? [] : devDefaults;
+const baseOrigins = parsed.length ? parsed : process.env.NODE_ENV === 'production' ? [] : devDefaults;
+const allowedOrigins = Array.from(new Set([...baseOrigins, 'https://exam.z7i.in']));
 const corsOptionsDelegate = (req, callback) => {
   const origin = req.header('Origin');
   if (!origin) return callback(null, { origin: false });
