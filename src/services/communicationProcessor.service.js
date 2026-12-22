@@ -1,6 +1,6 @@
 import CommunicationCampaign from '../models/communicationcampaign.model.js';
 import CommunicationRecipientLog from '../models/communicationrecipientlog.model.js';
-import { sendEmail } from './mail.service.js';
+import { getReportsFromEmail, sendEmail } from './mail.service.js';
 import { buildPerformanceReportFilename, generatePerformanceReportPdfBuffer } from '../helpers/performanceReportPdf.helper.js';
 
 export const processCommunicationCampaign = async ({ tenantId, campaignId }) => {
@@ -33,12 +33,18 @@ export const processCommunicationCampaign = async ({ tenantId, campaignId }) => 
           buildPerformanceReportFilename(log.reportPayload.studentName || log.studentName, log.reportPayload.regNo || log.admissionNo);
         attachments.push({ filename, contentType: 'application/pdf', data: pdfBuffer });
       }
+      const isReportsEmail =
+        Boolean(log.reportPayload) ||
+        ['EXAM', 'EXAM_RESULT', 'PERFORMANCE', 'STUDENT_PERFORMANCE'].includes(
+          String(campaign.category || '').trim().toUpperCase()
+        );
       const resp = await sendEmail({
         to: log.recipientEmail,
         subject: log.subject,
         html: log.body,
         text: '',
-        attachments
+        attachments,
+        from: isReportsEmail ? getReportsFromEmail() : undefined
       });
       log.status = 'SENT';
       log.sentAt = Date.now();

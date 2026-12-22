@@ -13,16 +13,17 @@ const getClient = () => {
   });
 };
 
-export const sendMailgunEmail = async ({ to, subject, html, text, attachments = [] }) => {
+export const sendMailgunEmail = async ({ to, subject, html, text, attachments = [], from: customFrom }) => {
   if (!process.env.MAILGUN_DOMAIN) throw new Error('MAILGUN_DOMAIN missing');
-  if (!process.env.MAILGUN_FROM_EMAIL) throw new Error('MAILGUN_FROM_EMAIL missing');
+  const from = String(customFrom || process.env.MAILGUN_FROM_EMAIL || '').trim();
+  if (!from) throw new Error('MAILGUN_FROM_EMAIL missing');
 
   const mg = getClient();
 
   const toList = Array.isArray(to) ? to : String(to || '').split(',').map((e) => e.trim()).filter(Boolean);
 
   const payload = {
-    from: String(process.env.MAILGUN_FROM_EMAIL).trim(),
+    from,
     to: toList,
     subject,
     html,

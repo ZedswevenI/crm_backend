@@ -46,9 +46,9 @@ const buildRawMimeMessage = ({ from, toAddresses, subject, html, text, attachmen
   return Buffer.from(lines.join('\r\n'), 'utf8');
 };
 
-export const sendSesEmail = async ({ to, subject, html, text, attachments = [] }) => {
-  if (!process.env.AWS_SES_FROM_EMAIL) throw new Error('AWS_SES_FROM_EMAIL missing');
-  const from = String(process.env.AWS_SES_FROM_EMAIL).trim();
+export const sendSesEmail = async ({ to, subject, html, text, attachments = [], from: customFrom }) => {
+  const from = String(customFrom || process.env.AWS_SES_FROM_EMAIL || '').trim();
+  if (!from) throw new Error('AWS_SES_FROM_EMAIL missing');
   const toAddresses = normalizeToAddresses(to);
   if (!toAddresses.length) throw new Error('Recipient email missing');
 
