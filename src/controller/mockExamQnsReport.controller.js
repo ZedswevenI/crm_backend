@@ -1,4 +1,5 @@
 import { v4 as uuid } from 'uuid';
+import mongoose from 'mongoose';
 import StudentBookmark from '../models/studentBookmark.model.js';
 import QuestionReport from '../models/questionReport.model.js';
 import MockExamQns from '../models/mockExamQns.model.js';
@@ -208,9 +209,28 @@ const listBookmarks = async (req, res, next) => {
     const mockexamIds = bookmarks.filter((b) => b.sourceType === 'mockexam').map((b) => b.questionId);
     const assignmentIds = bookmarks.filter((b) => b.sourceType === 'assignment').map((b) => b.questionId);
     const [mockexamMap, assignmentMap] = await Promise.all([mockexamIds.length ? fetchQuestionDetails(mockexamIds, 'mockexam') : Promise.resolve(new Map()), assignmentIds.length ? fetchQuestionDetails(assignmentIds, 'assignment') : Promise.resolve(new Map())]);
+    const subjectIds = new Set();
+    for (const b of bookmarks) {
+      if (b.subjectId && isObjectId(b.subjectId)) subjectIds.add(String(b.subjectId));
+      const qMap = b.sourceType === 'mockexam' ? mockexamMap : assignmentMap;
+      const q = qMap.get(safeTrim(b.questionId));
+      if (q?.subjectId && isObjectId(q.subjectId)) subjectIds.add(String(q.subjectId));
+    }
+    const SubjectModel = mongoose.models.subject;
+    const subjectDocs = subjectIds.size && SubjectModel
+      ? await SubjectModel.find({ _id: { $in: Array.from(subjectIds) } }, { subjectName: 1 }).lean()
+      : [];
+    const subjectNameMap = new Map(subjectDocs.map((s) => [String(s._id), s.subjectName || '']));
+
     const data = bookmarks.map((b) => {
       const qMap = b.sourceType === 'mockexam' ? mockexamMap : assignmentMap;
-      return mergeQuestionDetails(b, qMap);
+      const merged = mergeQuestionDetails(b, qMap);
+      const sid = String(merged.subjectId || merged.questionDetails?.subjectId || '');
+      const subjectName = subjectNameMap.get(sid) || null;
+      if (merged.questionDetails) {
+        merged.questionDetails.subjectName = subjectNameMap.get(String(merged.questionDetails.subjectId || '')) || subjectName;
+      }
+      return { ...merged, subjectName };
     });
     return res.status(200).json({ status: true, data, count, page, limit });
   } catch (err) {
