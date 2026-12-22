@@ -1,4 +1,6 @@
 import MockExamLiveSession from '../models/mockExamLiveSession.model.js';
+import MockExam from '../models/mockExam.model.js';
+import Batch from '../models/batch.model.js';
 import { validateWebSession } from '../helpers/webSession.helper.js';
 
 const pickTid = (req) =>
@@ -109,15 +111,48 @@ const listLiveSessions = async (req, res, next) => {
       .sort({ status: 1, lastHeartbeatAt: -1 })
       .lean();
 
+    const examIds = [...new Set(sessions.map((s) => safeTrim(s.examId)).filter(Boolean))];
+    const batchCodes = [...new Set(sessions.map((s) => safeTrim(s.batchCode)).filter(Boolean))];
+
+    const [exams, batches] = await Promise.all([
+      examIds.length
+        ? MockExam.find({ tenantId, examId: { $in: examIds } }, { examId: 1, examCode: 1, examName: 1 }).lean()
+        : [],
+      batchCodes.length
+        ? Batch.find(
+            { tenantId, $or: [{ batchCode: { $in: batchCodes } }, { batchId: { $in: batchCodes } }] },
+            { batchId: 1, batchCode: 1, batchName: 1 }
+          ).lean()
+        : [],
+    ]);
+
+    const examMap = new Map(exams.map((e) => [safeTrim(e.examId), e]));
+    const batchMap = new Map();
+    for (const b of batches) {
+      if (b.batchCode) batchMap.set(safeTrim(b.batchCode), b);
+      if (b.batchId) batchMap.set(safeTrim(b.batchId), b);
+    }
+
+    const enrichedSessions = sessions.map((s) => {
+      const ex = examMap.get(safeTrim(s.examId));
+      const bt = batchMap.get(safeTrim(s.batchCode));
+      return {
+        ...s,
+        examName: ex?.examName || s.examName || null,
+        examCode: ex?.examCode || s.examCode || null,
+        batchName: bt?.batchName || s.batchName || null,
+      };
+    });
+
     const summary = {
-      total: sessions.length,
-      writing: sessions.filter((s) => s.status === 'writing').length,
-      paused: sessions.filter((s) => s.status === 'paused').length,
-      forceSubmit: sessions.filter((s) => s.status === 'force_submit').length,
-      completed: sessions.filter((s) => s.status === 'completed').length,
+      total: enrichedSessions.length,
+      writing: enrichedSessions.filter((s) => s.status === 'writing').length,
+      paused: enrichedSessions.filter((s) => s.status === 'paused').length,
+      forceSubmit: enrichedSessions.filter((s) => s.status === 'force_submit').length,
+      completed: enrichedSessions.filter((s) => s.status === 'completed').length,
     };
 
-    return res.status(200).json({ status: true, data: { sessions, summary } });
+    return res.status(200).json({ status: true, data: { sessions: enrichedSessions, summary } });
   } catch (err) {
     return next(err);
   }
@@ -138,7 +173,7 @@ const controlLiveSession = async (req, res, next) => {
     }
 
     const now = Date.now();
-    const update = { lastHeartbeatAt: now };
+    const update = {};
     if (action === 'pause') {
       update.status = 'paused';
       update.pauseReason = safeTrim(req.body?.reason) || 'Paused by invigilator';
