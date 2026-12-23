@@ -655,13 +655,30 @@ const viewFeedbackResults = async (req, res, next) => {
       batchBreakdown[r.batchCode] = (batchBreakdown[r.batchCode] || 0) + 1;
     });
     const batchesToProcess = batchCode ? [batchCode] : form.assignedBatches || [];
+    const staffAssignmentsList = Array.isArray(form.staffAssignments) ? form.staffAssignments : [];
+    const missingStaffIds = staffAssignmentsList
+      .filter((sa) => sa.staffId && (!sa.staffName || !sa.staffCode))
+      .map((sa) => sa.staffId);
+    const staffDocs = missingStaffIds.length
+      ? await Staff.find({ tenantId, staffId: { $in: missingStaffIds } }, { staffId: 1, staffCode: 1, staffName: 1 }).lean()
+      : [];
+    const staffLookup = new Map(staffDocs.map((s) => [s.staffId, s]));
+
     const batchResults = batchesToProcess.map((bc) => {
       const batchResponses = responses.filter((r) => r.batchCode === bc);
       if (form.category === 'STAFF') {
-        const staffResults = (form.staffAssignments || []).map((sa) => {
+        const staffResults = staffAssignmentsList.map((sa) => {
+          const st = staffLookup.get(sa.staffId);
           const staffResponses = batchResponses.filter((r) => r.staffId === sa.staffId);
           const questionSummary = buildQuestionSummary(form.questions, staffResponses);
-          return { staffId: sa.staffId, staffCode: sa.staffCode, staffName: sa.staffName, subjectName: sa.subjectName, responseCount: staffResponses.length, questionSummary };
+          return {
+            staffId: sa.staffId,
+            staffCode: sa.staffCode || st?.staffCode || null,
+            staffName: sa.staffName || st?.staffName || null,
+            subjectName: sa.subjectName,
+            responseCount: staffResponses.length,
+            questionSummary
+          };
         });
         return { batchCode: bc, totalResponses: batchResponses.length, staffResults };
       }
@@ -755,33 +772,89 @@ const getConsolidatedReport = async (req, res, next) => {
     const langLookup = await getLanguageLookup(tenantId);
     const getStrength = await buildBatchStrengthHelper(tenantId, batchCodes, langLookup);
     const questions = form.questions || [];
-    const partAQs = questions.filter((q) => q.part === 'A' && q.fieldType === 'score').sort((a, b) => a.sortOrder - b.sortOrder);
-    const partBQs = questions.filter((q) => q.part === 'B' && q.fieldType === 'score').sort((a, b) => a.sortOrder - b.sortOrder);
+    const isScoredQuestion = (q) =>
+      q.fieldType === 'score' ||
+      ((q.fieldType === 'radio' || q.fieldType === 'checkbox') &&
+        (q.fieldOptions || []).some((o) => o?.score != null));
+    const questionMaxScore = (q) => {
+      if (q.fieldType === 'score') return Number(q.maxScore) || 10;
+      const optScores = (q.fieldOptions || [])
+        .map((o) => (o?.score != null ? Number(o.score) : null))
+        .filter((n) => n !== null && Number.isFinite(n));
+      return optScores.length ? Math.max(...optScores, 1) : Number(q.maxScore) || 10;
+    };
+    const extractQuestionScores = (q, respList) => {
+      const out = [];
+      for (const r of respList) {
+        const ans = (r.answers || []).find((a) => a.fieldId === q.fieldId);
+        if (!ans) continue;
+        if (ans.score != null && Number.isFinite(Number(ans.score))) {
+          out.push(Number(ans.score));
+        } else if ((q.fieldType === 'radio' || q.fieldType === 'checkbox') && ans.fieldValue != null) {
+          const vals = Array.isArray(ans.fieldValue) ? ans.fieldValue : [ans.fieldValue];
+          for (const val of vals) {
+            const key = String(val ?? '').trim();
+            const opt = (q.fieldOptions || []).find((o) => String(o?.label ?? o ?? '').trim() === key);
+            if (opt?.score != null && Number.isFinite(Number(opt.score))) {
+              out.push(Number(opt.score));
+            }
+          }
+        }
+      }
+      return out;
+    };
+    const computePartPct = (qs, scoresArr) => {
+      let sumScore = 0;
+      let sumMax = 0;
+      qs.forEach((q, idx) => {
+        const val = scoresArr[idx];
+        if (val != null) {
+          sumScore += val;
+          sumMax += questionMaxScore(q);
+        }
+      });
+      return sumMax > 0 ? Math.round((sumScore / sumMax) * 100 * 10) / 10 : null;
+    };
+
+    const partAQs = questions
+      .filter((q) => (String(q.part || 'A').trim().toUpperCase() === 'A') && isScoredQuestion(q))
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+    const partBQs = questions
+      .filter((q) => (String(q.part || '').trim().toUpperCase() === 'B') && isScoredQuestion(q))
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+
     const staffList = filterStaffIds.length ? form.staffAssignments.filter((s) => filterStaffIds.includes(s.staffId)) : form.staffAssignments;
+    const missingIds = (staffList || [])
+      .filter((s) => s.staffId && (!s.staffName || !s.staffCode))
+      .map((s) => s.staffId);
+    const staffDocs = missingIds.length
+      ? await Staff.find({ tenantId, staffId: { $in: missingIds } }, { staffId: 1, staffCode: 1, staffName: 1 }).lean()
+      : [];
+    const staffLookup = new Map(staffDocs.map((s) => [s.staffId, s]));
+
     const rows = [];
     for (const staff of staffList) {
+      const st = staffLookup.get(staff.staffId);
+      const staffCode = staff.staffCode || st?.staffCode || staff.staffId;
+      const staffName = staff.staffName || st?.staffName || null;
       for (const batchCode of batchCodes) {
         const staffBatchResponses = responses.filter((r) => r.staffId === staff.staffId && r.batchCode === batchCode);
         const responseCount = staffBatchResponses.length;
         const strength = getStrength(batchCode, staff);
         const partAScores = partAQs.map((q) => {
-          const scores = staffBatchResponses.map((r) => (r.answers || []).find((a) => a.fieldId === q.fieldId)?.score).filter((v) => v != null);
+          const scores = extractQuestionScores(q, staffBatchResponses);
           return scores.length ? Math.round((scores.reduce((s, v) => s + v, 0) / scores.length) * 100) / 100 : null;
         });
         const partBScores = partBQs.map((q) => {
-          const scores = staffBatchResponses.map((r) => (r.answers || []).find((a) => a.fieldId === q.fieldId)?.score).filter((v) => v != null);
+          const scores = extractQuestionScores(q, staffBatchResponses);
           return scores.length ? Math.round((scores.reduce((s, v) => s + v, 0) / scores.length) * 100) / 100 : null;
         });
-        const validA = partAScores.filter((v) => v != null);
-        const maxA = partAQs[0]?.maxScore || 10;
-        const teaPct = validA.length ? Math.round((validA.reduce((s, v) => s + v, 0) / validA.length / maxA) * 100 * 10) / 10 : null;
-        const validB = partBScores.filter((v) => v != null);
-        const maxB = partBQs[0]?.maxScore || 10;
-        const reaPct = validB.length ? Math.round((validB.reduce((s, v) => s + v, 0) / validB.length / maxB) * 100 * 10) / 10 : null;
+        const teaPct = computePartPct(partAQs, partAScores);
+        const reaPct = computePartPct(partBQs, partBScores);
         rows.push({
           staffId: staff.staffId,
-          staffCode: staff.staffCode || staff.staffId,
-          staffName: staff.staffName,
+          staffCode,
+          staffName,
           subjectName: staff.subjectName,
           batchCode,
           strength,
@@ -1027,6 +1100,16 @@ const getConsolidatedStaffReport = async (req, res, next) => {
   try {
     const tenantId = pickTenantId(req);
     const staffIds = Array.isArray(req.body?.staffIds) ? req.body.staffIds : [];
+    const batchCodesFilter = Array.isArray(req.body?.batchCodes)
+      ? req.body.batchCodes.map((b) => safeTrim(b)).filter(Boolean)
+      : safeTrim(req.body?.batchCode)
+        ? [safeTrim(req.body.batchCode)]
+        : [];
+    const phasesFilter = Array.isArray(req.body?.phases)
+      ? req.body.phases.filter((p) => p !== null && p !== undefined && p !== '')
+      : req.body?.phase !== undefined && req.body?.phase !== null && req.body?.phase !== ''
+        ? [req.body.phase]
+        : [];
     const fromDate = req.body?.fromDate ? Number(req.body.fromDate) : null;
     const toDate = req.body?.toDate ? Number(req.body.toDate) : null;
 
@@ -1039,12 +1122,20 @@ const getConsolidatedStaffReport = async (req, res, next) => {
       if (fromDate) formQuery.startDate.$gte = fromDate;
       if (toDate) formQuery.startDate.$lte = toDate;
     }
-    const forms = await FeedbackForm.find(formQuery).lean();
+    const allFormsInRange = await FeedbackForm.find(formQuery).lean();
+    const availablePhases = [...new Set(allFormsInRange.map((f) => f.phase).filter((p) => p !== null && p !== undefined && p !== ''))].sort((a, b) => Number(a) - Number(b));
+    const availableBatches = [...new Set(allFormsInRange.flatMap((f) => f.assignedBatches || []).filter(Boolean))].sort();
+
+    const forms = allFormsInRange.filter((f) => {
+      if (phasesFilter.length && !phasesFilter.some((p) => String(p) === String(f.phase))) return false;
+      if (batchCodesFilter.length && !(f.assignedBatches || []).some((bc) => batchCodesFilter.includes(bc))) return false;
+      return true;
+    });
 
     if (!forms.length) {
       return res.status(200).json({
         status: true,
-        data: { rows: [], partHeaders: {}, partKeys: [], staffList: [], totalForms: 0, totalResponses: 0 }
+        data: { rows: [], partHeaders: {}, partKeys: [], staffList: [], availableBatches, availablePhases, totalForms: 0, totalResponses: 0 }
       });
     }
 
@@ -1128,12 +1219,14 @@ const getConsolidatedStaffReport = async (req, res, next) => {
     const formIds = forms.map((f) => f._id);
     const formLookup = new Map(forms.map((f) => [f._id.toString(), f]));
 
-    const responses = await FeedbackResponse.find({
+    const responseQuery = {
       tenantId,
       formId: { $in: formIds },
       staffId: { $in: targetStaffIds },
       isdeleted: false
-    }).lean();
+    };
+    if (batchCodesFilter.length) responseQuery.batchCode = { $in: batchCodesFilter };
+    const responses = await FeedbackResponse.find(responseQuery).lean();
 
     // ── Batch strength lookup ─────────────────────────────────────────────────
     const allBatchCodes = [...new Set(responses.map((r) => r.batchCode))];
@@ -1241,6 +1334,8 @@ const getConsolidatedStaffReport = async (req, res, next) => {
         partHeaders,
         partKeys,
         staffList,
+        availableBatches,
+        availablePhases,
         dateRange: { fromDate, toDate },
         totalForms: forms.length,
         totalResponses: responses.length
@@ -1257,6 +1352,16 @@ const getStaffRemarksReport = async (req, res, next) => {
     if (!tenantId) return res.status(400).json({ status: false, message: 'tenantId is required' });
 
     const staffIds = Array.isArray(req.body?.staffIds) ? req.body.staffIds : [];
+    const batchCodesFilter = Array.isArray(req.body?.batchCodes)
+      ? req.body.batchCodes.map((b) => safeTrim(b)).filter(Boolean)
+      : safeTrim(req.body?.batchCode)
+        ? [safeTrim(req.body.batchCode)]
+        : [];
+    const phasesFilter = Array.isArray(req.body?.phases)
+      ? req.body.phases.filter((p) => p !== null && p !== undefined && p !== '')
+      : req.body?.phase !== undefined && req.body?.phase !== null && req.body?.phase !== ''
+        ? [req.body.phase]
+        : [];
     const fromDate = req.body?.fromDate ? Number(req.body.fromDate) : null;
     const toDate = req.body?.toDate ? Number(req.body.toDate) : null;
 
@@ -1265,6 +1370,9 @@ const getStaffRemarksReport = async (req, res, next) => {
       formQuery.startDate = {};
       if (fromDate) formQuery.startDate.$gte = fromDate;
       if (toDate) formQuery.startDate.$lte = toDate;
+    }
+    if (phasesFilter.length) {
+      formQuery.phase = { $in: phasesFilter.map((p) => (Number.isFinite(Number(p)) ? Number(p) : p)) };
     }
     const forms = await FeedbackForm.find(formQuery, { _id: 1, phase: 1 }).lean();
     if (!forms.length) return res.status(200).json({ status: true, data: [], totalStaff: 0 });
@@ -1279,6 +1387,7 @@ const getStaffRemarksReport = async (req, res, next) => {
       remarks: { $nin: [null, ''] }
     };
     if (staffIds.length) responseFilter.staffId = { $in: staffIds };
+    if (batchCodesFilter.length) responseFilter.batchCode = { $in: batchCodesFilter };
 
     const responses = await FeedbackResponse.find(responseFilter, { staffId: 1, staffCode: 1, staffName: 1, batchCode: 1, formId: 1, remarks: 1, submittedAt: 1 }).lean();
 
