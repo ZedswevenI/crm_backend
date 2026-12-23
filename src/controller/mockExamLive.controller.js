@@ -43,13 +43,16 @@ const heartbeat = async (req, res, next) => {
 
     // Do not overwrite 'paused', 'force_submit', or 'completed' from a normal heartbeat
     existing.lastHeartbeatAt = now;
-    if (req.body?.remainingSeconds != null) existing.remainingSeconds = Number(req.body.remainingSeconds);
-    if (req.body?.answeredCount != null) existing.answeredCount = Number(req.body.answeredCount);
-    if (req.body?.totalQuestions != null) existing.totalQuestions = Number(req.body.totalQuestions);
+    const isTerminal = existing.status === 'force_submit' || existing.status === 'completed';
+    if (!isTerminal && existing.status !== 'paused') {
+      if (req.body?.remainingSeconds != null) existing.remainingSeconds = Number(req.body.remainingSeconds);
+      if (req.body?.answeredCount != null) existing.answeredCount = Number(req.body.answeredCount);
+      if (req.body?.totalQuestions != null) existing.totalQuestions = Number(req.body.totalQuestions);
+    }
     if (req.body?.malpracticeCount != null) {
       existing.malpracticeCount = Math.max(existing.malpracticeCount, Number(req.body.malpracticeCount));
     }
-    if (req.body?.completed === true) {
+    if (req.body?.completed === true && existing.status !== 'paused') {
       existing.status = 'completed';
     }
     await existing.save();
@@ -70,6 +73,10 @@ const pauseFromClient = async (req, res, next) => {
       return res.status(400).json({ status: false, message: 'tenantId, examId, admissionNo are required' });
     }
 
+    const existing = await MockExamLiveSession.findOne({ tenantId, examId, admissionNo });
+    if (existing && (existing.status === 'force_submit' || existing.status === 'completed')) {
+      return res.status(200).json({ status: true, data: existing });
+    }
     const now = Date.now();
     const doc = await MockExamLiveSession.findOneAndUpdate(
       { tenantId, examId, admissionNo },
@@ -186,15 +193,19 @@ const controlLiveSession = async (req, res, next) => {
       update.status = 'force_submit';
     }
 
+    const existing = await MockExamLiveSession.findOne({ tenantId, examId, admissionNo }).lean();
+    if (!existing) {
+      return res.status(404).json({ status: false, message: 'Live session not found for this student' });
+    }
+    if (existing.status === 'completed') {
+      return res.status(409).json({ status: false, message: 'Cannot modify a completed exam session' });
+    }
+
     const doc = await MockExamLiveSession.findOneAndUpdate(
       { tenantId, examId, admissionNo },
       { $set: update },
       { new: true }
     ).lean();
-
-    if (!doc) {
-      return res.status(404).json({ status: false, message: 'Live session not found for this student' });
-    }
 
     return res.status(200).json({ status: true, message: `Session updated (${action})`, data: doc });
   } catch (err) {

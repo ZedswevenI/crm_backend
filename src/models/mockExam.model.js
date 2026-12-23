@@ -7,6 +7,7 @@ const SectionSchema = new mongoose.Schema(
     sectionName: { type: String, required: true, trim: true },
     subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'subject', required: true },
     numberOfQuestions: { type: Number, default: 0 },
+    totalMarks: { type: Number, default: 0 },
     sortOrder: { type: Number, default: 0 },
     status: { type: String, default: 'active', enum: ['active', 'inactive'] }
   },

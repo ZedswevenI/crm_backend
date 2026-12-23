@@ -15,7 +15,11 @@ export async function validateWebSession(req, res, explicitAdmissionNo = '') {
   if (!tenantId || !admissionNo) return true;
 
   const student = await StudentProfile.findOne(
-    { tenantId, admissionNo, isdeleted: false },
+    {
+      tenantId,
+      isdeleted: false,
+      $or: [{ admissionNo }, { registrationNumber: admissionNo }],
+    },
     { webSessionToken: 1 }
   ).lean();
 

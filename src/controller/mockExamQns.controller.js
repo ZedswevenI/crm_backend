@@ -518,13 +518,29 @@ const getQuestionsByExam = async (req, res, next) => {
       ...q,
       passageData: q.passageId ? passageMap.get(String(q.passageId)) || null : null
     }));
+    const secSubjectIds = [...new Set((exam.sections || []).map((s) => s?.subjectId).filter((id) => mustObjId(id)).map((id) => String(id)))];
+    let subjectMap = new Map();
+    if (secSubjectIds.length) {
+      const subs = await Subject.find({ _id: { $in: secSubjectIds } }, { subjectName: 1, subjectCode: 1 }).lean();
+      subjectMap = new Map(subs.map((s) => [String(s._id), s]));
+    }
     const secMap = new Map((exam.sections || []).map((s) => [safeTrim(s.sectionId), s]));
     const grouped = {};
     for (const q of enriched) {
       const sid = safeTrim(q.sectionId);
       if (!grouped[sid]) {
         const sec = secMap.get(sid) || {};
-        grouped[sid] = { sectionId: sid, sectionCode: sec.sectionCode || sid, sectionName: sec.sectionName || sid, subjectId: sec.subjectId || null, sortOrder: sec.sortOrder || 0, questions: [] };
+        const secSubj = sec.subjectId ? subjectMap.get(String(sec.subjectId)) : null;
+        const resolvedSubjName = safeTrim(secSubj?.subjectName) || safeTrim(sec.sectionName) || safeTrim(sec.sectionCode) || sid;
+        grouped[sid] = {
+          sectionId: sid,
+          sectionCode: sec.sectionCode || sid,
+          sectionName: sec.sectionName || resolvedSubjName,
+          subjectName: resolvedSubjName,
+          subjectId: sec.subjectId || null,
+          sortOrder: sec.sortOrder || 0,
+          questions: []
+        };
       }
       grouped[sid].questions.push(q);
     }
@@ -582,13 +598,29 @@ const getQuestionsByCode = async (req, res, next) => {
       ...q,
       passageData: q.passageId ? passageMap.get(String(q.passageId)) || null : null
     }));
+    const secSubjectIds = [...new Set((exam.sections || []).map((s) => s?.subjectId).filter((id) => mustObjId(id)).map((id) => String(id)))];
+    let subjectMap = new Map();
+    if (secSubjectIds.length) {
+      const subs = await Subject.find({ _id: { $in: secSubjectIds } }, { subjectName: 1, subjectCode: 1 }).lean();
+      subjectMap = new Map(subs.map((s) => [String(s._id), s]));
+    }
     const secMap = new Map((exam.sections || []).map((s) => [safeTrim(s.sectionId), s]));
     const grouped = {};
     for (const q of enriched) {
       const sid = safeTrim(q.sectionId);
       if (!grouped[sid]) {
         const sec = secMap.get(sid) || {};
-        grouped[sid] = { sectionId: sid, sectionCode: sec.sectionCode || sid, sectionName: sec.sectionName || sid, subjectId: sec.subjectId || null, sortOrder: sec.sortOrder || 0, questions: [] };
+        const secSubj = sec.subjectId ? subjectMap.get(String(sec.subjectId)) : null;
+        const resolvedSubjName = safeTrim(secSubj?.subjectName) || safeTrim(sec.sectionName) || safeTrim(sec.sectionCode) || sid;
+        grouped[sid] = {
+          sectionId: sid,
+          sectionCode: sec.sectionCode || sid,
+          sectionName: sec.sectionName || resolvedSubjName,
+          subjectName: resolvedSubjName,
+          subjectId: sec.subjectId || null,
+          sortOrder: sec.sortOrder || 0,
+          questions: []
+        };
       }
       grouped[sid].questions.push(q);
     }
@@ -672,7 +704,12 @@ const getExamQuestionsWithAnswers = async (req, res, next) => {
       classNo: 1
     }).lean();
     if (!exam) return res.status(404).json({ status: false, message: 'Exam not found' });
-    const questions = await MockExamQns.find({ tenantId, examId: exam.examId, isdeleted: false }, { __v: 0 }).sort({ sectionId: 1, sortOrder: 1 }).populate('subjectId', 'subjectName subjectCode _id').lean();
+    const examEnded = !exam.endTime || Date.now() >= exam.endTime;
+    const hideAnswers = !examEnded;
+    const qProjection = hideAnswers
+      ? { __v: 0, correctAnswer: 0, solutionHtml: 0, 'questionOptions.isCorrect': 0, 'questionOptions.partialMark': 0 }
+      : { __v: 0 };
+    const questions = await MockExamQns.find({ tenantId, examId: exam.examId, isdeleted: false }, qProjection).sort({ sectionId: 1, sortOrder: 1 }).populate('subjectId', 'subjectName subjectCode _id').lean();
     const passageIds = [...new Set(questions.filter((q) => q.passageId).map((q) => String(q.passageId)))];
     let passageMap = new Map();
     if (passageIds.length) {

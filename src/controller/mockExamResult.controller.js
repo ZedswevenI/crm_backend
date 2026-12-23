@@ -86,27 +86,47 @@ const sameSet = (a, b) => {
 //   return null;
 // };
 
+const stripOptionHtml = (html) =>
+  safeTrim(html)
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const optLabelOrKey = (opt, idx) =>
+  safeTrim(opt?.key).toUpperCase() ||
+  (idx >= 0 ? String.fromCharCode(65 + idx) : stripOptionHtml(opt?.textHtml || ''));
+
 const buildCorrectAnswer = (q) => {
   const qt = safeTrim(q?.questionType).toLowerCase();
   const opts = Array.isArray(q?.questionOptions) ? q.questionOptions : [];
   if (qt === 'mcq_single' || qt === 'true_false') {
-    const one = opts.find((o) => o?.isCorrect === true);
-    return one ? safeTrim(one?.key || one?.textHtml || '').toUpperCase() : safeTrim(String(q?.correctAnswer || '')).toUpperCase() || null;
+    const idx = opts.findIndex((o) => o?.isCorrect === true);
+    if (idx >= 0) return optLabelOrKey(opts[idx], idx);
+    const raw = stripOptionHtml(String(q?.correctAnswer || '')).toUpperCase();
+    return raw || null;
   }
   if (qt === 'mcq_multi') {
     const fromOpts = opts
-      .filter((o) => o?.isCorrect)
-      .map((o) => safeTrim(o?.key || o?.textHtml || '').toUpperCase())
+      .map((o, idx) => (o?.isCorrect ? optLabelOrKey(o, idx) : ''))
       .filter(Boolean);
-    return fromOpts.length ? fromOpts : normArr(q?.correctAnswer).map((x) => x.toUpperCase());
+    return fromOpts.length ? fromOpts : normArr(q?.correctAnswer).map((x) => stripOptionHtml(x).toUpperCase()).filter(Boolean);
   }
   if (qt === 'passage_qns') {
-    const correctOpts = opts.filter((o) => o?.isCorrect === true);
-    if (correctOpts.length === 1) {
-      return safeTrim(correctOpts[0]?.key || correctOpts[0]?.textHtml || '').toUpperCase();
-    }
-    if (correctOpts.length > 1) {
-      return correctOpts.map((o) => safeTrim(o?.key || o?.textHtml || '').toUpperCase()).filter(Boolean);
+    const correctLabels = opts
+      .map((o, idx) => (o?.isCorrect === true ? optLabelOrKey(o, idx) : ''))
+      .filter(Boolean);
+    if (correctLabels.length === 1) return correctLabels[0];
+    if (correctLabels.length > 1) return correctLabels;
+    const raw = q?.correctAnswer;
+    if (raw != null && stripOptionHtml(String(raw)) !== '') {
+      return stripOptionHtml(String(raw)).toUpperCase();
     }
     return null;
   }
@@ -240,7 +260,11 @@ const evalAnswer = (q, answerRaw) => {
   const correct = buildCorrectAnswer(q);
   const pos = toNum(q?.positiveMarks);
   const neg = toNum(q?.negativeMarks);
-  if (answerRaw === null || answerRaw === undefined) {
+  if (
+    answerRaw === null ||
+    answerRaw === undefined ||
+    (typeof answerRaw === 'string' && answerRaw.trim() === '')
+  ) {
     return { isCorrect: null, correctAnswerRaw: correct ?? q?.correctAnswer ?? null, marksAwarded: 0 };
   }
   // ── mcq_single ───────────────────────────────────────────────────────────
@@ -268,13 +292,21 @@ const evalAnswer = (q, answerRaw) => {
       if (['false', 'f', '0', 'no', 'n'].includes(v)) return 'false';
       return null;
     };
-    const answer = normalize(answerRaw);
-    const correctNorm = normalize(q?.correctAnswer);
-    if (answer === null || correctNorm === null) {
-      return { isCorrect: null, correctAnswerRaw: q?.correctAnswer ?? null, marksAwarded: 0 };
+    const answerNorm = normalize(answerRaw);
+    const correctNorm = normalize(correct) ?? normalize(q?.correctAnswer);
+    if (answerNorm !== null && correctNorm !== null) {
+      const ok = answerNorm === correctNorm;
+      return { isCorrect: ok, correctAnswerRaw: correct ?? q?.correctAnswer ?? null, marksAwarded: ok ? pos : neg ? -Math.abs(neg) : 0 };
     }
-    const ok = answer === correctNorm;
-    return { isCorrect: ok, correctAnswerRaw: q?.correctAnswer ?? null, marksAwarded: ok ? pos : neg ? -Math.abs(neg) : 0 };
+    // Option-label fallback (e.g. 'a'/'b' from web player)
+    const opts = Array.isArray(q?.questionOptions) ? q.questionOptions : [];
+    const ansUpper = safeTrim(answerRaw).toUpperCase();
+    const corUpper = safeTrim(correct).toUpperCase();
+    if (ansUpper && corUpper && (opts.length > 0 || /^[A-Z]$/.test(corUpper))) {
+      const ok = ansUpper === corUpper;
+      return { isCorrect: ok, correctAnswerRaw: correct, marksAwarded: ok ? pos : neg ? -Math.abs(neg) : 0 };
+    }
+    return { isCorrect: null, correctAnswerRaw: correct ?? q?.correctAnswer ?? null, marksAwarded: 0 };
   }
   if (qt === 'mcq_multi') {
     // normalize student answer — accept both string "A;B" and array ["A","B"]
@@ -363,7 +395,13 @@ const evalAnswer = (q, answerRaw) => {
     }
     const mn = q?.numericMin != null ? toNum(q.numericMin) : null;
     const mx = q?.numericMax != null ? toNum(q.numericMax) : null;
-    const ok = mn !== null && mx !== null ? val >= mn && val <= mx : safeTrim(String(answerRaw)) === safeTrim(String(q?.correctAnswer || ''));
+    const correctNum = q?.correctAnswer != null && safeTrim(String(q.correctAnswer)) !== '' ? Number(String(q.correctAnswer).trim()) : NaN;
+    const ok =
+      mn !== null && mx !== null
+        ? val >= mn && val <= mx
+        : Number.isFinite(correctNum)
+        ? Math.abs(val - correctNum) < 1e-9
+        : safeTrim(String(answerRaw)) === safeTrim(String(q?.correctAnswer || ''));
     return {
       isCorrect: ok,
       correctAnswerRaw: q?.correctAnswer ?? null,
@@ -372,11 +410,13 @@ const evalAnswer = (q, answerRaw) => {
   }
   // ── integer ───────────────────────────────────────────────────────────────
   if (qt === 'integer') {
-    const val = parseInt(String(answerRaw).trim(), 10);
-    if (!Number.isFinite(val)) {
+    const rawStr = String(answerRaw).trim();
+    if (!/^-?\d+$/.test(rawStr)) {
       return { isCorrect: false, correctAnswerRaw: q?.correctAnswer ?? null, marksAwarded: neg ? -Math.abs(neg) : 0 };
     }
-    const correctVal = parseInt(String(q?.correctAnswer || '').trim(), 10);
+    const val = Number(rawStr);
+    const correctStr = String(q?.correctAnswer ?? '').trim();
+    const correctVal = /^-?\d+$/.test(correctStr) ? Number(correctStr) : NaN;
     const ok = Number.isFinite(correctVal) && val === correctVal;
     return {
       isCorrect: ok,
@@ -554,20 +594,26 @@ const submitResult = async (req, res, next) => {
     const batchId = req.body?.batchId ? await resolveBatchId(tenantId, req.body.batchId) : null;
     const exam = await MockExam.findOne({ tenantId, examId, isdeleted: false }).lean();
     if (!exam) return res.status(404).json({ status: false, message: 'Exam not found' });
+    if (['draft', 'disabled'].includes(exam.status)) {
+      return res.status(403).json({ status: false, message: 'Exam is not active for submission' });
+    }
     const now = Date.now();
     if (exam.startTime && now < exam.startTime) return res.status(403).json({ status: false, message: 'Exam has not started yet' });
-    const isLate = !!(exam.endTime && completedAt > exam.endTime);
+    // Use server clock for late detection (never trust client completedAt)
+    const isLate = !!(exam.endTime && now > exam.endTime);
     const incomingAnswers = Array.isArray(req.body?.answers) ? req.body.answers : [];
     if (!incomingAnswers.length) return res.status(400).json({ status: false, message: 'answers[] is required' });
-    const questions = await MockExamQns.find({ tenantId, examId, isdeleted: false }, { _id: 0, questionId: 1, sectionId: 1, questionType: 1, positiveMarks: 1, negativeMarks: 1, questionOptions: 1, hasPartialMarking: 1, numericMin: 1, numericMax: 1, correctAnswer: 1 }).lean();
+    const questions = await MockExamQns.find({ tenantId, examId, isdeleted: false, status: 'active' }, { _id: 0, questionId: 1, sectionId: 1, questionType: 1, positiveMarks: 1, negativeMarks: 1, questionOptions: 1, hasPartialMarking: 1, numericMin: 1, numericMax: 1, correctAnswer: 1 }).lean();
     const qById = new Map(questions.map((q) => [safeTrim(q.questionId), q]));
     const totalPossible = questions.reduce((s, q) => s + toNum(q.positiveMarks), 0);
     const evaluated = [];
+    const seenQids = new Set();
     let obtainedMarks = 0;
     for (const a of incomingAnswers) {
       const qid = safeTrim(a?.questionId);
       const sid = safeTrim(a?.sectionId);
-      if (!qid) continue;
+      if (!qid || seenQids.has(qid)) continue;
+      seenQids.add(qid);
       const q = qById.get(qid) || null;
       const isSkipped = a?.isSkipped === true;
       const answerRaw = isSkipped ? null : (a?.answerRaw ?? null);

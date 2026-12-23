@@ -203,7 +203,12 @@ const listBookmarks = async (req, res, next) => {
     const query = { tenantId, studentId, isdeleted: false };
     if (sourceType) query.sourceType = sourceType;
     if (examId) query.examId = examId;
-    if (subjectId) query.subjectId = subjectId;
+    if (subjectId) {
+      if (!isObjectId(subjectId)) {
+        return res.status(400).json({ status: false, message: 'Invalid subjectId' });
+      }
+      query.subjectId = subjectId;
+    }
     const [bookmarks, count] = await Promise.all([StudentBookmark.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(), StudentBookmark.countDocuments(query)]);
     if (!bookmarks.length) return res.status(200).json({ status: true, data: [], count: 0, page, limit });
     const mockexamIds = bookmarks.filter((b) => b.sourceType === 'mockexam').map((b) => b.questionId);

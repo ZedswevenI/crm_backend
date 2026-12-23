@@ -4,7 +4,9 @@ import logger from '../helpers/logger.js';
 
 dotenv.config();
 
-const MONGO_URI = `mongodb+srv://${process.env.DBUSER}:${process.env.PASSWORD}@${process.env.HOST}/${process.env.DATABASE}`;
+const MONGO_URI =
+  process.env.MONGODB_URI ||
+  `mongodb+srv://${process.env.DBUSER}:${process.env.PASSWORD}@${process.env.HOST}/${process.env.DATABASE}`;
 const connectDB = async () => {
   try {
     await mongoose.connect(MONGO_URI);
