@@ -16,7 +16,7 @@ const ajv = new Ajv({
 });
 
 const schemasDirectory = path.join(__dirname, '..', 'schema');
-const schemaFiles = fs.readdirSync(schemasDirectory);
+const schemaFiles = fs.existsSync(schemasDirectory) ? fs.readdirSync(schemasDirectory) : [];
 
 schemaFiles.forEach((schemaFile) => {
   const schemaPath = path.join(schemasDirectory, schemaFile);

@@ -73,6 +73,8 @@ const MockExamResultSchema = new mongoose.Schema(
     tenantId: { type: String, required: true, trim: true },
     examId: { type: String, required: true, trim: true },
     admissionNo: { type: String, required: true, trim: true },
+    webAttemptId: { type: String, select: false },
+    webSubmissionHash: { type: String, select: false },
     studentId: { type: String, default: null, trim: true },
     batchId: { type: String, default: null, trim: true },
     centerId: { type: String, default: null, trim: true },

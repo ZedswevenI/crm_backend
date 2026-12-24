@@ -3,15 +3,18 @@ import mongoose from 'mongoose';
 import StudentBookmark from '../models/studentBookmark.model.js';
 import QuestionReport from '../models/questionReport.model.js';
 import MockExamQns from '../models/mockExamQns.model.js';
+import MockExam from '../models/mockExam.model.js';
+import MockExamBatchAssign from '../models/mockExambatchmapping.model.js';
 import AssignmentQns from '../models/assingmentQns.model.js';
 import { triggerCommunicationEventSafe } from '../services/communicationEvent.service.js';
+import { resolveBatchId } from '../helpers/batch.helper.js';
 
 const safeTrim = (v) => (v == null ? '' : String(v)).trim();
 const isObjectId = (v) => /^[0-9a-fA-F]{24}$/.test(safeTrim(v));
 const pickTid = (req) => safeTrim(req.body?.entiId || req.body?.tenantId);
 const pickUid = (req) => safeTrim(req.body?.userId || req.user?.userId);
 
-const fetchQuestionDetails = async (questionIds, sourceType) => {
+const fetchQuestionDetails = async (questionIds, sourceType, scope = {}) => {
   if (!questionIds.length) return new Map();
   const projection = {
     questionId: 1,
@@ -36,17 +39,17 @@ const fetchQuestionDetails = async (questionIds, sourceType) => {
   };
   let questions = [];
   if (sourceType === 'mockexam') {
-    questions = await MockExamQns.find({ questionId: { $in: questionIds }, isdeleted: false }, projection)
+    questions = await MockExamQns.find({ questionId: { $in: questionIds }, isdeleted: false, ...scope }, scope.examId ? { ...projection, examId: 1 } : projection)
       .populate('passageId', 'title passageHtml')
       .lean();
   } else {
-    questions = await AssignmentQns.find({ questionId: { $in: questionIds }, isdeleted: false }, projection).lean();
+    questions = await AssignmentQns.find({ questionId: { $in: questionIds }, isdeleted: false, ...scope }, projection).lean();
   }
-  return new Map(questions.map((q) => [safeTrim(q.questionId), q]));
+  return new Map(questions.map((q) => [scope.examId ? JSON.stringify([q.examId, safeTrim(q.questionId)]) : safeTrim(q.questionId), q]));
 };
 
-const mergeQuestionDetails = (doc, qMap) => {
-  const q = qMap.get(safeTrim(doc.questionId)) || null;
+const mergeQuestionDetails = (doc, qMap, key = safeTrim(doc.questionId)) => {
+  const q = qMap.get(key) || null;
   return {
     ...doc,
     questionDetails: q
@@ -143,7 +146,21 @@ const createBookmark = async (req, res, next) => {
 
     return res.status(200).json({ status: true, message: 'Bookmarked successfully', data: doc });
   } catch (err) {
-    if (err?.code === 11000) return res.status(409).json({ status: false, message: 'Already bookmarked' });
+    if (err?.code === 11000) {
+      if (req.webExamStudent) {
+        const existing = await StudentBookmark.findOne({
+          tenantId: pickTid(req),
+          studentId: safeTrim(req.body?.studentId),
+          questionId: safeTrim(req.body?.questionId),
+          sourceType: safeTrim(req.body?.sourceType) || 'assignment',
+          isdeleted: false
+        }).lean();
+        if (existing) {
+          return res.status(200).json({ status: true, message: 'Bookmarked successfully', data: existing });
+        }
+      }
+      return res.status(409).json({ status: false, message: 'Already bookmarked' });
+    }
     return next(err);
   }
 };
@@ -213,12 +230,31 @@ const listBookmarks = async (req, res, next) => {
     if (!bookmarks.length) return res.status(200).json({ status: true, data: [], count: 0, page, limit });
     const mockexamIds = bookmarks.filter((b) => b.sourceType === 'mockexam').map((b) => b.questionId);
     const assignmentIds = bookmarks.filter((b) => b.sourceType === 'assignment').map((b) => b.questionId);
-    const [mockexamMap, assignmentMap] = await Promise.all([mockexamIds.length ? fetchQuestionDetails(mockexamIds, 'mockexam') : Promise.resolve(new Map()), assignmentIds.length ? fetchQuestionDetails(assignmentIds, 'assignment') : Promise.resolve(new Map())]);
+    let examScope;
+    if (req.webExamStudent && mockexamIds.length) {
+      const examIds = [...new Set(bookmarks.filter((b) => b.sourceType === 'mockexam' && b.examId).map((b) => b.examId))];
+      const batchId = await resolveBatchId(tenantId, req.body.batchId);
+      const allowed = await MockExamBatchAssign.distinct('examId', {
+        tenantId, batchId, examId: { $in: examIds }, isdeleted: false, status: 'enabled',
+        'students.admissionNo': req.webExamStudent.admissionNo
+      });
+      const released = await MockExam.distinct('examId', {
+        tenantId, examId: { $in: allowed }, isdeleted: false,
+        status: 'result_published', endTime: { $gt: 0, $lte: Date.now() }
+      });
+      examScope = { tenantId, examId: { $in: released } };
+    }
+    const [mockexamMap, assignmentMap] = await Promise.all([
+      fetchQuestionDetails(mockexamIds, 'mockexam', examScope),
+      fetchQuestionDetails(assignmentIds, 'assignment', req.webExamStudent ? { tenantId } : undefined)
+    ]);
+    const questionKey = (b) => examScope && b.sourceType === 'mockexam'
+      ? JSON.stringify([b.examId, safeTrim(b.questionId)]) : safeTrim(b.questionId);
     const subjectIds = new Set();
     for (const b of bookmarks) {
       if (b.subjectId && isObjectId(b.subjectId)) subjectIds.add(String(b.subjectId));
       const qMap = b.sourceType === 'mockexam' ? mockexamMap : assignmentMap;
-      const q = qMap.get(safeTrim(b.questionId));
+      const q = qMap.get(questionKey(b));
       if (q?.subjectId && isObjectId(q.subjectId)) subjectIds.add(String(q.subjectId));
     }
     const SubjectModel = mongoose.models.subject;
@@ -229,7 +265,7 @@ const listBookmarks = async (req, res, next) => {
 
     const data = bookmarks.map((b) => {
       const qMap = b.sourceType === 'mockexam' ? mockexamMap : assignmentMap;
-      const merged = mergeQuestionDetails(b, qMap);
+      const merged = mergeQuestionDetails(b, qMap, questionKey(b));
       const sid = String(merged.subjectId || merged.questionDetails?.subjectId || '');
       const subjectName = subjectNameMap.get(sid) || null;
       if (merged.questionDetails) {

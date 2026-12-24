@@ -490,20 +490,29 @@ const checkAndAutoPublish = async (req, res, next) => {
     const exams = await MockExam.find({
       tenantId,
       isdeleted: false,
-      status: { $nin: ['result_published'] },
+      status: { $in: ['published', 'live', 'ended'] },
       autoPublishAt: { $ne: null, $lte: now }
     });
-    if (!exams.length) return res.status(200).json({ status: true, message: 'No exams pending auto-publish', count: 0 });
+    if (!exams.length) return res.status(200).json({ status: true, message: 'No exams pending auto-publish', count: 0, examIds: [], failedExamIds: [] });
+    const publishedExamIds = [];
+    const failedExamIds = [];
     for (const exam of exams) {
       try {
         await _recomputeResults(tenantId, exam.examId, exam, null, 'auto_publish', now, 'Auto published', true);
         await MockExam.findOneAndUpdate({ tenantId, examId: exam.examId, isdeleted: false }, { $set: { status: 'result_published', resultPublishedAt: now } });
+        publishedExamIds.push(exam.examId);
       } catch (e) {
+        failedExamIds.push({ examId: exam.examId, error: e.message });
         console.error(`Auto-publish failed for examId ${exam.examId}:`, e.message);
       }
     }
-    const examIds = exams.map((e) => e.examId);
-    return res.status(200).json({ status: true, message: 'Auto-published results', count: examIds.length, examIds });
+    return res.status(failedExamIds.length && !publishedExamIds.length ? 500 : 200).json({
+      status: publishedExamIds.length > 0 || failedExamIds.length === 0,
+      message: failedExamIds.length ? 'Auto-publish completed with errors' : 'Auto-published results',
+      count: publishedExamIds.length,
+      examIds: publishedExamIds,
+      failedExamIds
+    });
   } catch (err) {
     return next(err);
   }
@@ -519,10 +528,12 @@ const listExamsForStudent = async (req, res, next) => {
     if (!tenantId) return res.status(400).json({ status: false, message: 'tenantId (entiId) is required' });
     if (!rawBatchId) return res.status(400).json({ status: false, message: 'batchId is required' });
     const batchId = await resolveBatchId(tenantId, rawBatchId);
-    const assigns = await MockExamBatchAssign.find({ tenantId, batchId, isdeleted: false, status: 'enabled' }, { examId: 1, students: 1 }).lean();
+    const assigns = await MockExamBatchAssign.find({
+      tenantId, batchId, isdeleted: false, status: 'enabled',
+      ...(req.webExamStudent ? { 'students.admissionNo': admissionNo } : {})
+    }, { examId: 1, ...(req.webExamStudent ? {} : { students: 1 }) }).lean();
     if (!assigns.length) return res.status(200).json({ status: true, message: 'No exams assigned', data: [], count: 0 });
     const examIds = assigns.map((a) => a.examId);
-    console.log({ tenantId, examId: { $in: examIds }, isdeleted: false, status: { $ne: ['draft', 'disabled'] } });
     const exams = await MockExam.find({ tenantId, examId: { $in: examIds }, isdeleted: false, status: { $nin: ['draft', 'disabled'] } }, { password: 0 })
       .sort({ startTime: 1 })
       .lean();
@@ -533,7 +544,8 @@ const listExamsForStudent = async (req, res, next) => {
     }
     const now = Date.now();
     const data = exams.map((e) => {
-      const isLive = !!(e.startTime && e.endTime && now >= e.startTime && now <= e.endTime);
+      const isLive = !!(e.startTime && e.endTime && now >= e.startTime && now <= e.endTime
+        && (!req.webExamStudent || ['published', 'live'].includes(e.status)));
       const isAttempted = attemptedIds.has(e.examId);
       const manuallyPublished = !!e.resultPublishedAt;
       const autoPublishPassed = e.autoPublishAt && now >= e.autoPublishAt;

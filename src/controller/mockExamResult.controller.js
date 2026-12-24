@@ -322,8 +322,8 @@ const evalAnswer = (q, answerRaw) => {
 
     // Check if any wrong option selected
     const hasWrong = a.some((key) => {
-      const opt = opts.find((o) => safeTrim(o?.key).toUpperCase() === key);
-      return opt && !opt.isCorrect;
+      const optIdx = opts.findIndex((o, idx) => optLabelOrKey(o, idx) === key);
+      return optIdx >= 0 && !opts[optIdx].isCorrect;
     });
 
     if (hasWrong) {
@@ -335,7 +335,7 @@ const evalAnswer = (q, answerRaw) => {
     if (q?.hasPartialMarking) {
       let partial = 0;
       for (const key of a) {
-        const opt = opts.find((o) => safeTrim(o?.key).toUpperCase() === key);
+        const opt = opts.find((o, idx) => optLabelOrKey(o, idx) === key);
         if (opt?.isCorrect && toNum(opt.partialMark) > 0) partial += toNum(opt.partialMark);
       }
       if (partial > 0) return { isCorrect: null, correctAnswerRaw: correct, marksAwarded: partial };
@@ -368,8 +368,8 @@ const evalAnswer = (q, answerRaw) => {
       if (ok) return { isCorrect: true, correctAnswerRaw: correct, marksAwarded: pos };
 
       const hasWrong = a.some((key) => {
-        const opt = opts.find((o) => safeTrim(o?.key).toUpperCase() === key);
-        return opt && !opt.isCorrect;
+        const optIdx = opts.findIndex((o, idx) => optLabelOrKey(o, idx) === key);
+        return optIdx >= 0 && !opts[optIdx].isCorrect;
       });
 
       if (hasWrong) {
@@ -379,7 +379,7 @@ const evalAnswer = (q, answerRaw) => {
       if (q?.hasPartialMarking) {
         let partial = 0;
         for (const key of a) {
-          const opt = opts.find((o) => safeTrim(o?.key).toUpperCase() === key);
+          const opt = opts.find((o, idx) => optLabelOrKey(o, idx) === key);
           if (opt?.isCorrect && toNum(opt.partialMark) > 0) partial += toNum(opt.partialMark);
         }
         if (partial > 0) return { isCorrect: null, correctAnswerRaw: correct, marksAwarded: partial };
@@ -600,11 +600,18 @@ const submitResult = async (req, res, next) => {
     const now = Date.now();
     if (exam.startTime && now < exam.startTime) return res.status(403).json({ status: false, message: 'Exam has not started yet' });
     // Use server clock for late detection (never trust client completedAt)
-    const isLate = !!(exam.endTime && now > exam.endTime);
+    const isLate = req.webExamAttempt
+      ? now > req.webExamAttempt.deadline
+      : !!(exam.endTime && now > exam.endTime);
     const incomingAnswers = Array.isArray(req.body?.answers) ? req.body.answers : [];
     if (!incomingAnswers.length) return res.status(400).json({ status: false, message: 'answers[] is required' });
     const questions = await MockExamQns.find({ tenantId, examId, isdeleted: false, status: 'active' }, { _id: 0, questionId: 1, sectionId: 1, questionType: 1, positiveMarks: 1, negativeMarks: 1, questionOptions: 1, hasPartialMarking: 1, numericMin: 1, numericMax: 1, correctAnswer: 1 }).lean();
     const qById = new Map(questions.map((q) => [safeTrim(q.questionId), q]));
+    if (req.webExamAttempt && (incomingAnswers.length !== qById.size
+        || new Set(incomingAnswers.map((answer) => safeTrim(answer?.questionId))).size !== qById.size
+        || incomingAnswers.some((answer) => !qById.has(safeTrim(answer?.questionId))))) {
+      return res.status(422).json({ status: false, message: 'The saved answers do not match this exam paper. Contact the invigilator.' });
+    }
     const totalPossible = questions.reduce((s, q) => s + toNum(q.positiveMarks), 0);
     const evaluated = [];
     const seenQids = new Set();
@@ -680,6 +687,7 @@ const submitResult = async (req, res, next) => {
       tenantId,
       examId,
       admissionNo,
+      ...(req.webExamAttempt ? { webAttemptId: req.webExamAttempt._id, webSubmissionHash: req.webSubmissionHash } : {}),
       studentId: safeTrim(req.body?.studentId) || null,
       batchId,
       centerId,
@@ -703,6 +711,9 @@ const submitResult = async (req, res, next) => {
       createdBy: safeTrim(req.body?.userId) || null,
       updatedBy: safeTrim(req.body?.userId) || null
     });
+    if (req.webExamAttempt) {
+      return req.webExamReceipt(doc);
+    }
     if (batchId) {
       await MockExamBatchAssign.updateOne(
         { tenantId, examId, batchId, isdeleted: false },
@@ -731,7 +742,10 @@ const submitResult = async (req, res, next) => {
       data: { _id: doc._id, examId, admissionNo, obtainedMarks, totalMarks, isLate, sectionResults }
     });
   } catch (err) {
-    if (err?.code === 11000) return res.status(409).json({ status: false, message: 'Result already submitted for this student and exam' });
+    if (err?.code === 11000) {
+      if (req.webExamAttempt) return req.webExamFindReceipt();
+      return res.status(409).json({ status: false, message: 'Result already submitted for this student and exam' });
+    }
     return next(err);
   }
 };
