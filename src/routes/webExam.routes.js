@@ -5,7 +5,7 @@ import s3Client from '../middlewares/s3config.js';
 import mongoose from 'mongoose';
 import mockExam from '../controller/mockExam.controller.js';
 import questions from '../controller/mockExamQns.controller.js';
-import results, { evalAnswer } from '../controller/mockExamResult.controller.js';
+import results, { evalWebAnswer } from '../controller/mockExamResult.controller.js';
 import live from '../controller/mockExamLive.controller.js';
 import bookmarks from '../controller/mockExamQnsReport.controller.js';
 import studentCtrl from '../controller/student.controller.js';
@@ -20,6 +20,7 @@ import AssignmentQns from '../models/assingmentQns.model.js';
 import AssignmentResult from '../models/assignmentResult.model.js';
 import BatchAssignEnable from '../models/batchenabledAssignment.model.js';
 import Subject from '../models/subject.model.js';
+import { webResultMetrics } from '../helpers/webResultMetrics.js';
 import WebExamAttempt from '../models/webExamAttempt.model.js';
 import { resolveBatchId } from '../helpers/batch.helper.js';
 import { syncOnAssignmentSubmit } from '../helpers/performanceSync.helper.js';
@@ -32,7 +33,7 @@ const routes = Router();
 const error = (res, status, message, code) => res.status(status).json({ status: false, message, ...(code ? { code } : {}) });
 const writable = new Set(['published', 'live']);
 const attemptData = (attempt) => ({
-  attemptId: attempt._id, startedAt: attempt.startedAt, deadline: attempt.deadline, serverTime: Date.now()
+  attemptId: attempt._id, shuffleVersion: attempt.shuffleVersion || 0, startedAt: attempt.startedAt, deadline: attempt.deadline, serverTime: Date.now()
 });
 const maxImageBytes = 5 * 1024 * 1024;
 const authoredMediaFields = new Set([
@@ -96,6 +97,15 @@ async function requireOwnReleasedResult(req, res, next) {
   if (!await MockExamResult.exists({ ...req.webResultQuery, isResultVisible: true })) {
     return error(res, 403, 'Your result has not been released.');
   }
+  // One exam is one cohort across batches and devices. Exclude absentees and hidden results.
+  const { tenantId, examId } = req.webResultQuery;
+  const distribution = await MockExamResult.aggregate([
+    { $match: { tenantId, examId, isdeleted: false, isResultVisible: true, obtainedMarks: { $type: 'number' } } },
+    { $group: { _id: '$obtainedMarks', count: { $sum: 1 } } }
+  ]);
+  const send = res.json.bind(res);
+  res.json = body => send(body?.status === true && body.data
+    ? { ...body, data: webResultMetrics(body.data, distribution) } : body);
   return next();
 }
 
@@ -159,7 +169,9 @@ function grantPaper(req, res, next) {
   const send = res.json.bind(res);
   res.json = (body) => send(body?.status === true ? {
     ...body,
-    data: { ...body.data, paperAccess: webExamHash('paper', req.webAttemptId) }
+    data: { ...body.data, sections: body.data.sections.map(section => ({
+      ...section, questions: section.questions.map(({ numericMin, numericMax, ...safe }) => safe)
+    })), paperAccess: webExamHash('paper', req.webAttemptId) }
   } : body);
   return next();
 }
@@ -318,7 +330,8 @@ routes.post('/attempt/start', requireAssignedExam, requireOpenWindow, requireUns
   let attempt;
   try {
     attempt = await WebExamAttempt.findOneAndUpdate(filter, {
-      $setOnInsert: { startedAt, deadline, uploadUntil }
+      $setOnInsert: { startedAt, deadline, uploadUntil, draftVersion: 0,
+        shuffleVersion: process.env.WEB_EXAM_SHUFFLE === '1' ? 1 : 0 }
     }, { upsert: true, new: true }).lean();
   } catch (err) {
     if (err?.code !== 11000) throw err;
@@ -333,6 +346,39 @@ async function requireAttempt(req, res, next) {
   if (!req.webExamAttempt) return error(res, 403, 'Your exam attempt could not be found.');
   return next();
 }
+
+// Checkpoints are separate from grades. Only the authenticated attempt can read them.
+routes.post('/attempt/draft', requireAssignedExam, requireAttempt, requireUnsubmitted, async (req, res) => {
+  const { snapshot, version } = req.body;
+  const filter = { _id: req.webAttemptId, finalized: { $ne: true } };
+  if (snapshot === undefined) {
+    const row = await WebExamAttempt.findOne(filter).select('+draft').lean();
+    if (!row) return error(res, 409, 'Attempt already closed.');
+    return res.json({ status: true, version: row.draftVersion || 0, snapshot: row.draft || null, timing: attemptData(row) });
+  }
+  if (!writable.has(req.webExam.status) || Date.now() >= req.webExamAttempt.deadline)
+    return error(res, 422, 'Writing time has ended.');
+  if (!Number.isSafeInteger(version) || version < 0 || typeof snapshot !== 'string'
+      || Buffer.byteLength(snapshot) > 1024 * 1024) return error(res, 400, 'Invalid checkpoint.');
+  let items;
+  try { items = JSON.parse(snapshot); } catch { return error(res, 400, 'Invalid checkpoint.'); }
+  if (!Array.isArray(items) || !items.length || items.length > 1000 ||
+      items.some(q => !q || typeof q.questionId !== 'string' || !q.questionId ||
+        (q.selectedAnswer != null && typeof q.selectedAnswer !== 'string') ||
+        (q.textAnswer != null && typeof q.textAnswer !== 'string') ||
+        (q.numericalAnswer != null && !Number.isFinite(q.numericalAnswer)) ||
+        (q.matchAnswers != null && (typeof q.matchAnswers !== 'object' ||
+          Object.values(q.matchAnswers).some(list => !Array.isArray(list) || list.some(key => typeof key !== 'string')))) ||
+        (q.selectedAnswers != null && (!Array.isArray(q.selectedAnswers) ||
+          q.selectedAnswers.some(key => typeof key !== 'string')))) ||
+      new Set(items.map(q => q.questionId)).size !== items.length)
+    return error(res, 400, 'Invalid question list.');
+  const updated = await WebExamAttempt.updateOne({
+    ...filter, deadline: { $gt: Date.now() }, draftVersion: version || { $in: [0, null] }
+  }, { $inc: { draftVersion: 1 }, $set: { draft: snapshot } });
+  if (!updated.matchedCount) return error(res, 409, 'A newer checkpoint exists.', 'DRAFT_CONFLICT');
+  return res.json({ status: true, version: version + 1 });
+});
 
 function liveTiming(req, res, next) {
   const send = res.json.bind(res);
@@ -389,6 +435,7 @@ routes.post('/result/submit', requireAssignedExam, requireAttempt, async (req, r
         $setOnInsert: { deviceType: 'web', studentId: result.studentId, startedAt: result.startedAt }
       }, { upsert: true })
     ]);
+    await WebExamAttempt.updateOne({ _id: req.webAttemptId }, { $set: { finalized: true }, $unset: { draft: 1 } });
     if (!attendance.matchedCount) {
       return error(res, 503, 'Your result was received. Attendance confirmation is still pending.');
     }
@@ -461,6 +508,10 @@ routes.post('/assignments/download', async (req, res, next) => {
       classNo, subjectId: subjectDoc._id, testId: testIdRaw
     }).lean();
     if (!assignment) return asgError(res, 404, 'Assignment not found.');
+    const batchId = await resolveBatchId(tenantId, req.body.batchId);
+    if (!batchId || !await BatchAssignEnable.exists({
+      tenantId, batchId, subjectId: String(subjectDoc._id), testId: testIdRaw, isdeleted: false, status: 'enabled'
+    })) return asgError(res, 403, 'This assignment is not enabled for your batch.');
     const qDocs = await AssignmentQns.find({ tenantId, isdeleted: false, testId: assignment.testId }).sort({ sortOrder: 1 }).lean();
     const priorAttempts = await AssignmentResult.countDocuments({
       tenantId, admissionNo: req.webExamStudent.admissionNo, testId: assignment.testId, isdeleted: false
@@ -554,11 +605,20 @@ routes.post('/assignments/result/submit', async (req, res, next) => {
       return asgError(res, 409, 'A different submission already exists for this attempt.', 'DIFFERENT_RESULT');
     }
 
+    if (!batchId || String(assignment.status).toLowerCase() !== 'active' || !await BatchAssignEnable.exists({
+      tenantId, batchId, subjectId: String(subjectObjId), testId, isdeleted: false, status: 'enabled'
+    })) return asgError(res, 403, 'This assignment is no longer enabled. Your saved copy has been kept.');
+    const previous = await AssignmentResult.countDocuments({ tenantId, admissionNo, testId, isdeleted: false });
+    if (numberOfReattempts !== previous + 1)
+      return asgError(res, 409, 'Assignment attempt number changed. Check your previous results.');
     const questions = await AssignmentQns.find(
       { tenantId, testId, isdeleted: false },
       { _id: 0, questionId: 1, questionType: 1, positiveMarks: 1, negativeMarks: 1, questionOptions: 1, hasPartialMarking: 1, numericMin: 1, numericMax: 1, correctAnswer: 1 }
     ).lean();
     const qById = new Map(questions.map((q) => [String(q.questionId || '').trim(), q]));
+    if (answerList.length !== incomingAnswers.length || answerList.length !== qById.size ||
+        answerList.some(a => !qById.has(a.questionId)))
+      return asgError(res, 422, 'Saved answers do not match the assigned question paper.');
     const totalPossible = questions.reduce((s, q) => s + (Number(q.positiveMarks) || 0), 0);
 
     const evaluated = [];
@@ -578,7 +638,7 @@ routes.post('/assignments/result/submit', async (req, res, next) => {
           isCorrect = null;
           marksAwarded = 0;
         } else {
-          const ev = evalAnswer(q, a.answerRaw);
+          const ev = evalWebAnswer(q, a.answerRaw);
           isCorrect = ev.isCorrect;
           correctAnswerRaw = ev.correctAnswerRaw ?? null;
           marksAwarded = ev.marksAwarded;
@@ -680,7 +740,7 @@ routes.post('/assignments/result/submit', async (req, res, next) => {
       }
     }
 
-    syncOnAssignmentSubmit({ tenantId, admissionNo, studentId, batchId, subjectId: String(subjectObjId) }).catch((e) => {
+    syncOnAssignmentSubmit({ webSubmission: true, tenantId, admissionNo, studentId, batchId, subjectId: String(subjectObjId) }).catch((e) => {
       logger.error('[WebAssignment] PerfSync error', { error: e?.message });
     });
 

@@ -255,7 +255,10 @@ const parseRange = (str) => {
   return { min, max };
 };
 
-const evalAnswer = (q, answerRaw) => {
+// Tablet and offline submissions must keep the stored-key lookup used in production.
+const storedKey = (option) => safeTrim(option?.key).toUpperCase();
+const evalWebAnswer = (q, answerRaw) => evalAnswer(q, answerRaw, optLabelOrKey);
+const evalAnswer = (q, answerRaw, optionKey = storedKey) => {
   const qt = safeTrim(q?.questionType).toLowerCase();
   const correct = buildCorrectAnswer(q);
   const pos = toNum(q?.positiveMarks);
@@ -322,8 +325,8 @@ const evalAnswer = (q, answerRaw) => {
 
     // Check if any wrong option selected
     const hasWrong = a.some((key) => {
-      const optIdx = opts.findIndex((o, idx) => optLabelOrKey(o, idx) === key);
-      return optIdx >= 0 && !opts[optIdx].isCorrect;
+      const opt = opts.find((o, idx) => optionKey(o, idx) === key);
+      return opt && !opt.isCorrect;
     });
 
     if (hasWrong) {
@@ -335,7 +338,7 @@ const evalAnswer = (q, answerRaw) => {
     if (q?.hasPartialMarking) {
       let partial = 0;
       for (const key of a) {
-        const opt = opts.find((o, idx) => optLabelOrKey(o, idx) === key);
+        const opt = opts.find((o, idx) => optionKey(o, idx) === key);
         if (opt?.isCorrect && toNum(opt.partialMark) > 0) partial += toNum(opt.partialMark);
       }
       if (partial > 0) return { isCorrect: null, correctAnswerRaw: correct, marksAwarded: partial };
@@ -368,8 +371,8 @@ const evalAnswer = (q, answerRaw) => {
       if (ok) return { isCorrect: true, correctAnswerRaw: correct, marksAwarded: pos };
 
       const hasWrong = a.some((key) => {
-        const optIdx = opts.findIndex((o, idx) => optLabelOrKey(o, idx) === key);
-        return optIdx >= 0 && !opts[optIdx].isCorrect;
+        const opt = opts.find((o, idx) => optionKey(o, idx) === key);
+        return opt && !opt.isCorrect;
       });
 
       if (hasWrong) {
@@ -379,7 +382,7 @@ const evalAnswer = (q, answerRaw) => {
       if (q?.hasPartialMarking) {
         let partial = 0;
         for (const key of a) {
-          const opt = opts.find((o, idx) => optLabelOrKey(o, idx) === key);
+          const opt = opts.find((o, idx) => optionKey(o, idx) === key);
           if (opt?.isCorrect && toNum(opt.partialMark) > 0) partial += toNum(opt.partialMark);
         }
         if (partial > 0) return { isCorrect: null, correctAnswerRaw: correct, marksAwarded: partial };
@@ -630,7 +633,7 @@ const submitResult = async (req, res, next) => {
         correctAnswerRaw = null,
         marksAwarded = 0;
       if (q && !isSkipped) {
-        const ev = evalAnswer(q, answerRaw);
+        const ev = req.webExamAttempt ? evalWebAnswer(q, answerRaw) : evalAnswer(q, answerRaw);
         isCorrect = ev.isCorrect;
         correctAnswerRaw = ev.correctAnswerRaw ?? null;
         marksAwarded = ev.marksAwarded;
@@ -2554,7 +2557,7 @@ const getParticipantReport = async (req, res, next) => {
   }
 };
 
-export { evalAnswer };
+export { evalAnswer, evalWebAnswer };
 
 export default {
   submitResult,

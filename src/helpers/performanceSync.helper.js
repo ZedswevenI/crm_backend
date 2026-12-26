@@ -1,3 +1,4 @@
+import { webSectionTimes } from './webResultMetrics.js';
 import mongoose from 'mongoose';
 import StudentPerformance from '../models/studentperformance.model.js';
 import StudentProfile from '../models/studentProfile.model.js';
@@ -158,7 +159,7 @@ const recomputeSummary = async (tenantId, studentId, academicYear, profile) => {
   );
 };
 
-export const syncOnAssignmentSubmit = async ({ tenantId, admissionNo, studentId, batchId, subjectId }) => {
+export const syncOnAssignmentSubmit = async ({ webSubmission = false, tenantId, admissionNo, studentId, batchId, subjectId }) => {
   try {
     if (!tenantId || !admissionNo) return;
     const batch = await Batch.findOne({ tenantId, batchId, isdeleted: false }, { academicYear: 1, batchCode: 1, programId: 1, centerId: 1 }).lean();
@@ -219,8 +220,8 @@ export const syncOnAssignmentSubmit = async ({ tenantId, admissionNo, studentId,
         subjectName,
         cgpa: avgCgpa,
         attempts: totalAttempts,
-        obtainedMarks: totalSecured,
-        totalMarks: totalMax > 0 ? totalMax : null,
+        obtainedMarks: webSubmission ? totalSecured : (totalSecured || null),
+        totalMarks: webSubmission ? (totalMax > 0 ? totalMax : null) : (totalMax || null),
         percentage: pct,
         syncedAt: Date.now()
       },
@@ -243,7 +244,10 @@ export const syncOnMockPublish = async ({ tenantId, examId }) => {
     if (!tenantId || !examId) return;
     const exam = await MockExam.findOne({ tenantId, examId, isdeleted: false }, { examName: 1, sections: 1, classNo: 1 }).lean();
     if (!exam) return;
-    const results = await MockExamResult.find({ tenantId, examId, isdeleted: false }, { admissionNo: 1, studentId: 1, batchId: 1, obtainedMarks: 1, totalMarks: 1, rank: 1, sectionResults: 1 }).lean();
+    const results = await MockExamResult.find({ tenantId, examId, isdeleted: false }, {
+      admissionNo: 1, studentId: 1, batchId: 1, obtainedMarks: 1, totalMarks: 1, rank: 1,
+      sectionResults: 1, webAttemptId: 1, 'answers.sectionId': 1, 'answers.timeTaken': 1
+    }).lean();
     if (!results.length) return;
     const resultBatchIds = [...new Set(results.map((r) => r.batchId).filter(Boolean))];
     const resultBatches = resultBatchIds.length ? await Batch.find({ tenantId, batchId: { $in: resultBatchIds }, isdeleted: false }, { batchId: 1, academicYear: 1 }).lean() : [];
@@ -279,7 +283,8 @@ export const syncOnMockPublish = async ({ tenantId, examId }) => {
             totalMarks: r.totalMarks || 0,
             percentage: pct,
             rank: r.rank || null,
-            sectionResults: (r.sectionResults || []).map((s) => ({
+            // Only server-issued web attempts use reconstructed times. Preserve tablet/import values.
+            sectionResults: (r.webAttemptId ? webSectionTimes(r) : (r.sectionResults || [])).map((s) => ({
               sectionId: s.sectionId || null,
               subjectId: s.subjectId?.toString() || null,
               subjectName: subNames.get(s.subjectId?.toString()) || null,

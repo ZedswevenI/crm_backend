@@ -62,7 +62,7 @@ export async function authenticateWebExam(req, res, next) {
     tenantId: student.tenantId,
     entiId: student.tenantId,
     studentId: student.studentId,
-    studentName: student.student?.name,
+    studentName: String(student.student?.name ?? '').trim() || student.admissionNo,
     admissionNo: student.admissionNo,
     batchId: student.batchId || student.batchCode,
     batchCode: student.batchCode,

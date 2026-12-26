@@ -77,7 +77,7 @@ const pauseFromClient = async (req, res, next) => {
     if (existing && (existing.status === 'force_submit' || existing.status === 'completed')) {
       return res.status(200).json({ status: true, data: existing });
     }
-    const clientPausedAt = Number(req.body?.pausedAt || 0);
+    const clientPausedAt = req.webExamAttempt ? Number(req.body?.pausedAt || 0) : 0;
     if (existing && clientPausedAt > 0 && existing.resumedAt && clientPausedAt < Number(existing.resumedAt)) {
       return res.status(200).json({ status: true, data: existing });
     }

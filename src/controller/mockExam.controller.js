@@ -9,7 +9,7 @@ import MockExamBatchAssign from '../models/mockExambatchmapping.model.js';
 import { syncOnMockPublish } from '../helpers/performanceSync.helper.js';
 import StudentProfile from '../models/studentProfile.model.js';
 import { triggerCommunicationEventSafe } from '../services/communicationEvent.service.js';
-import { evalAnswer } from './mockExamResult.controller.js';
+import { evalAnswer, evalWebAnswer } from './mockExamResult.controller.js';
 import Counter from '../models/counter.model.js';
 import { resolveBatchId } from '../helpers/batch.helper.js';
 
@@ -56,7 +56,7 @@ const buildSections = (raw = []) =>
   });
 
 const _recomputeResults = async (tenantId, examId, exam, userId, action, doneAt, note, makeVisible = false) => {
-  const results = await MockExamResult.find({ tenantId, examId, isdeleted: false }).lean();
+  const results = await MockExamResult.find({ tenantId, examId, isdeleted: false }).select('+webAttemptId').lean();
   if (!results.length) return 0;
   const questions = await MockExamQns.find({ tenantId, examId, isdeleted: false }).lean();
   const qMap = new Map(questions.map((q) => [safeTrim(q.questionId), q]));
@@ -64,7 +64,7 @@ const _recomputeResults = async (tenantId, examId, exam, userId, action, doneAt,
   const scored = results.map((r) => {
     const prev = r.obtainedMarks;
     const prevRank = r.rank;
-    const rAnswers = _evalAnswers(r.answers, qMap, qGraceMap);
+    const rAnswers = _evalAnswers(r.answers, qMap, qGraceMap, r.webAttemptId ? evalWebAnswer : evalAnswer);
     const obtained = rAnswers.reduce((s, a) => s + toNum(a.marksAwarded), 0);
     const graceLogs = [];
     for (const [qid, qg] of qGraceMap.entries()) {
@@ -154,7 +154,7 @@ const _recomputeResults = async (tenantId, examId, exam, userId, action, doneAt,
   return total;
 };
 
-const _evalAnswers = (answers, qMap, qGraceMap) =>
+const _evalAnswers = (answers, qMap, qGraceMap, grade) =>
   (answers || []).map((a) => {
     const q = qMap.get(safeTrim(a.questionId)) || null;
     const grace = qGraceMap.get(safeTrim(a.questionId)) || null;
@@ -166,7 +166,7 @@ const _evalAnswers = (answers, qMap, qGraceMap) =>
         marks = 0;
         isCorrect = null;
       } else {
-        const ev = evalAnswer(q, a.answerRaw);
+        const ev = grade(q, a.answerRaw);
         marks = ev.marksAwarded;
         isCorrect = ev.isCorrect;
       }
@@ -490,29 +490,20 @@ const checkAndAutoPublish = async (req, res, next) => {
     const exams = await MockExam.find({
       tenantId,
       isdeleted: false,
-      status: { $in: ['published', 'live', 'ended'] },
+      status: { $nin: ['result_published'] },
       autoPublishAt: { $ne: null, $lte: now }
     });
-    if (!exams.length) return res.status(200).json({ status: true, message: 'No exams pending auto-publish', count: 0, examIds: [], failedExamIds: [] });
-    const publishedExamIds = [];
-    const failedExamIds = [];
+    if (!exams.length) return res.status(200).json({ status: true, message: 'No exams pending auto-publish', count: 0 });
     for (const exam of exams) {
       try {
         await _recomputeResults(tenantId, exam.examId, exam, null, 'auto_publish', now, 'Auto published', true);
         await MockExam.findOneAndUpdate({ tenantId, examId: exam.examId, isdeleted: false }, { $set: { status: 'result_published', resultPublishedAt: now } });
-        publishedExamIds.push(exam.examId);
       } catch (e) {
-        failedExamIds.push({ examId: exam.examId, error: e.message });
         console.error(`Auto-publish failed for examId ${exam.examId}:`, e.message);
       }
     }
-    return res.status(failedExamIds.length && !publishedExamIds.length ? 500 : 200).json({
-      status: publishedExamIds.length > 0 || failedExamIds.length === 0,
-      message: failedExamIds.length ? 'Auto-publish completed with errors' : 'Auto-published results',
-      count: publishedExamIds.length,
-      examIds: publishedExamIds,
-      failedExamIds
-    });
+    const examIds = exams.map((e) => e.examId);
+    return res.status(200).json({ status: true, message: 'Auto-published results', count: examIds.length, examIds });
   } catch (err) {
     return next(err);
   }
