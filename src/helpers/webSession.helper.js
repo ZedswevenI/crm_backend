@@ -6,6 +6,7 @@ import StudentProfile from '../models/studentProfile.model.js';
  * Returns `true` if valid/skipped, or `false` after sending HTTP 401.
  */
 export async function validateWebSession(req, res, explicitAdmissionNo = '') {
+  if (req.webExamStudent) return true;
   const token = req.body?.sessionToken ? String(req.body.sessionToken).trim() : '';
   const isWeb = req.body?.clientType === 'web' || !!token;
   if (!isWeb) return true;
@@ -15,7 +16,11 @@ export async function validateWebSession(req, res, explicitAdmissionNo = '') {
   if (!tenantId || !admissionNo) return true;
 
   const student = await StudentProfile.findOne(
-    { tenantId, admissionNo, isdeleted: false },
+    {
+      tenantId,
+      isdeleted: false,
+      $or: [{ admissionNo }, { registrationNumber: admissionNo }],
+    },
     { webSessionToken: 1 }
   ).lean();
 

@@ -1,7 +1,8 @@
+import 'dotenv/config';
 import express from 'express';
 import { json, urlencoded } from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
+import mongoose from 'mongoose';
 import routerIndex from './src/routes/index.routes.js';
 import connectDB from './src/config/connect.js';
 import errorHandler from './src/middlewares/errorHandler.js';
@@ -12,7 +13,6 @@ import cookieParser from 'cookie-parser';
 
 const app = express();
 
-dotenv.config();
 const parsed = (process.env.ALLOWED_ORIGINS || '')
   .split(',')
   .map((s) => s.trim())
@@ -48,12 +48,48 @@ app.use((req, res, next) => {
 app.use('/uploads', express.static('uploads'));
 app.use('/api/crm', routerIndex);
 app.use(errorHandler);
-const PORT = process.env.PORT;
-connectDB();
-app.listen(PORT, '0.0.0.0', () => {
-  logger.info(`Server started , running on ${PORT}`);
-  startCommunicationScheduler();
-  startScholarshipSyncScheduler();
-});
+const PORT = process.env.PORT || 3012;
+  let server;
 
-export default app;
+  process.on('unhandledRejection', (reason) => {
+    logger.error(`Unhandled promise rejection: ${reason?.stack || reason}`);
+  });
+
+  const shutdown = (signal) => {
+    logger.info(`${signal} received, shutting down gracefully`);
+    const forceTimer = setTimeout(() => process.exit(1), 15_000);
+    forceTimer.unref();
+    const closeDb = () => mongoose.connection.close(false).then(() => process.exit(0), () => process.exit(1));
+    if (server) {
+      server.close(() => {
+        closeDb();
+      });
+    } else {
+      closeDb();
+    }
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+
+  const startServer = async () => {
+    try {
+      await connectDB();
+      server = app.listen(PORT, '0.0.0.0', () => {
+        logger.info(`Server started , running on ${PORT}`);
+        if (process.env.DISABLE_SCHEDULERS !== 'true') {
+          startCommunicationScheduler();
+          startScholarshipSyncScheduler();
+        }
+      });
+      server.keepAliveTimeout = 65_000;
+      server.headersTimeout = 66_000;
+    } catch (err) {
+      logger.error(`Failed to start server: ${err?.message || err}`);
+      process.exit(1);
+    }
+  };
+
+  startServer();
+
+  export default app;

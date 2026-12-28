@@ -5,7 +5,8 @@
   "main": "server.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node server.js",
+    "test": "node --test test/tabletCompatibility.test.js test/webExam.test.js"
   },
   "author": "Saravanakumar S",
   "license": "ISC",

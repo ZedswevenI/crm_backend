@@ -9,7 +9,7 @@ import MockExamBatchAssign from '../models/mockExambatchmapping.model.js';
 import { syncOnMockPublish } from '../helpers/performanceSync.helper.js';
 import StudentProfile from '../models/studentProfile.model.js';
 import { triggerCommunicationEventSafe } from '../services/communicationEvent.service.js';
-import { evalAnswer } from './mockExamResult.controller.js';
+import { evalAnswer, evalWebAnswer } from './mockExamResult.controller.js';
 import Counter from '../models/counter.model.js';
 import { resolveBatchId } from '../helpers/batch.helper.js';
 
@@ -56,7 +56,7 @@ const buildSections = (raw = []) =>
   });
 
 const _recomputeResults = async (tenantId, examId, exam, userId, action, doneAt, note, makeVisible = false) => {
-  const results = await MockExamResult.find({ tenantId, examId, isdeleted: false }).lean();
+  const results = await MockExamResult.find({ tenantId, examId, isdeleted: false }).select('+webAttemptId').lean();
   if (!results.length) return 0;
   const questions = await MockExamQns.find({ tenantId, examId, isdeleted: false }).lean();
   const qMap = new Map(questions.map((q) => [safeTrim(q.questionId), q]));
@@ -64,7 +64,7 @@ const _recomputeResults = async (tenantId, examId, exam, userId, action, doneAt,
   const scored = results.map((r) => {
     const prev = r.obtainedMarks;
     const prevRank = r.rank;
-    const rAnswers = _evalAnswers(r.answers, qMap, qGraceMap);
+    const rAnswers = _evalAnswers(r.answers, qMap, qGraceMap, r.webAttemptId ? evalWebAnswer : evalAnswer);
     const obtained = rAnswers.reduce((s, a) => s + toNum(a.marksAwarded), 0);
     const graceLogs = [];
     for (const [qid, qg] of qGraceMap.entries()) {
@@ -154,7 +154,7 @@ const _recomputeResults = async (tenantId, examId, exam, userId, action, doneAt,
   return total;
 };
 
-const _evalAnswers = (answers, qMap, qGraceMap) =>
+const _evalAnswers = (answers, qMap, qGraceMap, grade) =>
   (answers || []).map((a) => {
     const q = qMap.get(safeTrim(a.questionId)) || null;
     const grace = qGraceMap.get(safeTrim(a.questionId)) || null;
@@ -166,7 +166,7 @@ const _evalAnswers = (answers, qMap, qGraceMap) =>
         marks = 0;
         isCorrect = null;
       } else {
-        const ev = evalAnswer(q, a.answerRaw);
+        const ev = grade(q, a.answerRaw);
         marks = ev.marksAwarded;
         isCorrect = ev.isCorrect;
       }
@@ -519,10 +519,12 @@ const listExamsForStudent = async (req, res, next) => {
     if (!tenantId) return res.status(400).json({ status: false, message: 'tenantId (entiId) is required' });
     if (!rawBatchId) return res.status(400).json({ status: false, message: 'batchId is required' });
     const batchId = await resolveBatchId(tenantId, rawBatchId);
-    const assigns = await MockExamBatchAssign.find({ tenantId, batchId, isdeleted: false, status: 'enabled' }, { examId: 1, students: 1 }).lean();
+    const assigns = await MockExamBatchAssign.find({
+      tenantId, batchId, isdeleted: false, status: 'enabled',
+      ...(req.webExamStudent ? { 'students.admissionNo': admissionNo } : {})
+    }, { examId: 1, ...(req.webExamStudent ? {} : { students: 1 }) }).lean();
     if (!assigns.length) return res.status(200).json({ status: true, message: 'No exams assigned', data: [], count: 0 });
     const examIds = assigns.map((a) => a.examId);
-    console.log({ tenantId, examId: { $in: examIds }, isdeleted: false, status: { $ne: ['draft', 'disabled'] } });
     const exams = await MockExam.find({ tenantId, examId: { $in: examIds }, isdeleted: false, status: { $nin: ['draft', 'disabled'] } }, { password: 0 })
       .sort({ startTime: 1 })
       .lean();
@@ -533,7 +535,8 @@ const listExamsForStudent = async (req, res, next) => {
     }
     const now = Date.now();
     const data = exams.map((e) => {
-      const isLive = !!(e.startTime && e.endTime && now >= e.startTime && now <= e.endTime);
+      const isLive = !!(e.startTime && e.endTime && now >= e.startTime && now <= e.endTime
+        && (!req.webExamStudent || ['published', 'live'].includes(e.status)));
       const isAttempted = attemptedIds.has(e.examId);
       const manuallyPublished = !!e.resultPublishedAt;
       const autoPublishPassed = e.autoPublishAt && now >= e.autoPublishAt;
