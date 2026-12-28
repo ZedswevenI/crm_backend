@@ -8,6 +8,7 @@ import Exam from '../src/models/mockExam.model.js';
 import Question from '../src/models/mockExamQns.model.js';
 import Result from '../src/models/mockExamResult.model.js';
 import Live from '../src/models/mockExamLiveSession.model.js';
+import WebAttempt from '../src/models/webExamAttempt.model.js';
 import Batch from '../src/models/batch.model.js';
 import Student from '../src/models/studentProfile.model.js';
 import Performance from '../src/models/studentperformance.model.js';
@@ -90,6 +91,8 @@ test('automatic publication preserves the production filter, empty and error res
     status: true, message: 'No exams pending auto-publish', count: 0
   } });
   pending = [{ examId: 'e', sections: [] }];
+  t.mock.method(Live, 'find', () => query([]));
+  t.mock.method(WebAttempt, 'exists', async () => null);
   t.mock.method(Result, 'find', () => query([{ admissionNo: 's', answers: [{ questionId: 'q', answerRaw: 'A' }] }]));
   t.mock.method(Question, 'find', () => query([question]));
   const writes = t.mock.method(Result, 'bulkWrite', async () => ({}));

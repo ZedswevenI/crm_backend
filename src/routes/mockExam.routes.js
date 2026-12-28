@@ -117,6 +117,11 @@ routes.post('/result/participant-report', validatetoken, requirePermission('exam
 routes.post('/live/heartbeat', mockExamLiveController.heartbeat);
 routes.post('/live/pause', mockExamLiveController.pauseFromClient);
 routes.post('/live/list', validatetoken, requirePermission('exam:view'), mockExamLiveController.listLiveSessions);
-routes.post('/live/control', validatetoken, requirePermission('exam:view'), mockExamLiveController.controlLiveSession);
+routes.post('/live/control', validatetoken, requirePermission('exam:view'), (req, res, next) => {
+  req.authorizeWebControl = requirePermission('exam:edit');
+  return mockExamLiveController.controlLiveSession(req, res, next);
+});
+routes.post('/live/extend-time', validatetoken, requirePermission('exam:edit'), mockExamLiveController.extendWebTime);
+routes.post('/live/timing-history', validatetoken, requirePermission('exam:view'), mockExamLiveController.getWebTimingHistory);
 
 export default routes;

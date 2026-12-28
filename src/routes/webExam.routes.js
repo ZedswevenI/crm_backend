@@ -32,8 +32,29 @@ import {
 const routes = Router();
 const error = (res, status, message, code) => res.status(status).json({ status: false, message, ...(code ? { code } : {}) });
 const writable = new Set(['published', 'live']);
+const hasWritingTime = (attempt, now) => !attempt.finalized && (attempt.deadline > now ||
+  (attempt.pauseFreezesTimer && attempt.pauseStartedAt > 0 && attempt.pauseStartedAt < attempt.deadline));
+const writingTimeFilter = (now) => ({ $or: [
+  { deadline: { $gt: now } },
+  { pauseFreezesTimer: true, pauseStartedAt: { $gt: 0 }, $expr: { $lt: ['$pauseStartedAt', '$deadline'] } }
+] });
 const attemptData = (attempt) => ({
-  attemptId: attempt._id, shuffleVersion: attempt.shuffleVersion || 0, startedAt: attempt.startedAt, deadline: attempt.deadline, serverTime: Date.now()
+  attemptId: attempt._id,
+  shuffleVersion: attempt.shuffleVersion || 0,
+  startedAt: attempt.startedAt,
+  deadline: attempt.deadline,
+  originalDeadline: attempt.originalDeadline ?? attempt.deadline,
+  uploadUntil: attempt.uploadUntil,
+  timingMode: attempt.timingMode || 'fixed_with_compensation',
+  timingRevision: attempt.timingRevision || 0,
+  pauseStartedAt: attempt.pauseStartedAt || null,
+  pauseFreezesTimer: !!attempt.pauseFreezesTimer,
+  pauseReason: attempt.pauseReason || '',
+  approvedExtraTime: attempt.approvedExtraTime || 0,
+  totalApprovedPausedDuration: attempt.totalApprovedPausedDuration || 0,
+  recoveryStatus: attempt.recoveryStatus || 'none',
+  finalized: !!attempt.finalized,
+  serverTime: Date.now()
 });
 const maxImageBytes = 5 * 1024 * 1024;
 const authoredMediaFields = new Set([
@@ -68,14 +89,18 @@ async function requireAssignedExam(req, res, next) {
   return next();
 }
 
-function requireOpenWindow(req, res, next) {
+async function requireOpenWindow(req, res, next) {
   const exam = req.webExam;
   const now = Date.now();
-  if (!writable.has(exam.status) || !(exam.startTime > 0) || !(exam.endTime > exam.startTime)
-      || now < exam.startTime || now >= exam.endTime) {
-    return error(res, 403, 'This exam is outside its writing window.');
+  if (writable.has(exam.status) && exam.startTime > 0 && exam.endTime > exam.startTime && now >= exam.startTime) {
+    if (now < exam.endTime) return next();
+    const attempt = await WebExamAttempt.findById(req.webAttemptId).lean();
+    if (attempt && hasWritingTime(attempt, now)) {
+      req.webResumingAttempt = attempt;
+      return next();
+    }
   }
-  return next();
+  return error(res, 403, 'This exam is outside its writing window.');
 }
 
 async function requireUnsubmitted(req, res, next) {
@@ -158,6 +183,7 @@ function grantMedia(req, res, next) {
         }
       }
       visit(JSON.parse(JSON.stringify(body.data)));
+      if (req.webMediaTicketsOnly) return send({ status: true, mediaAccess });
       if (Object.keys(mediaAccess).length) return send({ ...body, mediaAccess });
     }
     return send(body);
@@ -320,6 +346,7 @@ routes.post('/attempt/start', requireAssignedExam, requireOpenWindow, requireUns
       !timingSafeEqual(Buffer.from(grant, 'hex'), Buffer.from(webExamHash('paper', req.webAttemptId), 'hex'))) {
     return error(res, 403, 'Download this exam with the invigilator’s password before starting.');
   }
+  if (req.webResumingAttempt) return res.json({ status: true, data: attemptData(req.webResumingAttempt) });
   const duration = Number(req.webExam.duration) * 60_000;
   if (!Number.isFinite(duration) || duration <= 0) return error(res, 409, 'This exam has no valid duration.');
   const startedAt = Date.now();
@@ -330,8 +357,19 @@ routes.post('/attempt/start', requireAssignedExam, requireOpenWindow, requireUns
   let attempt;
   try {
     attempt = await WebExamAttempt.findOneAndUpdate(filter, {
-      $setOnInsert: { startedAt, deadline, uploadUntil, draftVersion: 0,
-        shuffleVersion: process.env.WEB_EXAM_SHUFFLE === '1' ? 1 : 0 }
+      $set: { tenantId: req.webResultQuery.tenantId, examId: req.webResultQuery.examId },
+      $setOnInsert: {
+        startedAt,
+        deadline,
+        originalDeadline: deadline,
+        originalDuration: duration,
+        uploadUntil,
+        timingMode: 'fixed_with_compensation',
+        timingRevision: 0,
+        draftVersion: 0,
+        lastConfirmedActiveAt: startedAt,
+        shuffleVersion: process.env.WEB_EXAM_SHUFFLE === '1' ? 1 : 0
+      }
     }, { upsert: true, new: true }).lean();
   } catch (err) {
     if (err?.code !== 11000) throw err;
@@ -347,6 +385,9 @@ async function requireAttempt(req, res, next) {
   return next();
 }
 
+routes.post('/attempt/timing', requireAssignedExam, requireAttempt, (req, res) =>
+  res.json({ status: true, data: attemptData(req.webExamAttempt) }));
+
 // Checkpoints are separate from grades. Only the authenticated attempt can read them.
 routes.post('/attempt/draft', requireAssignedExam, requireAttempt, requireUnsubmitted, async (req, res) => {
   const { snapshot, version } = req.body;
@@ -356,7 +397,7 @@ routes.post('/attempt/draft', requireAssignedExam, requireAttempt, requireUnsubm
     if (!row) return error(res, 409, 'Attempt already closed.');
     return res.json({ status: true, version: row.draftVersion || 0, snapshot: row.draft || null, timing: attemptData(row) });
   }
-  if (!writable.has(req.webExam.status) || Date.now() >= req.webExamAttempt.deadline)
+  if (!writable.has(req.webExam.status) || !hasWritingTime(req.webExamAttempt, Date.now()))
     return error(res, 422, 'Writing time has ended.');
   if (!Number.isSafeInteger(version) || version < 0 || typeof snapshot !== 'string'
       || Buffer.byteLength(snapshot) > 1024 * 1024) return error(res, 400, 'Invalid checkpoint.');
@@ -374,19 +415,48 @@ routes.post('/attempt/draft', requireAssignedExam, requireAttempt, requireUnsubm
       new Set(items.map(q => q.questionId)).size !== items.length)
     return error(res, 400, 'Invalid question list.');
   const updated = await WebExamAttempt.updateOne({
-    ...filter, deadline: { $gt: Date.now() }, draftVersion: version || { $in: [0, null] }
-  }, { $inc: { draftVersion: 1 }, $set: { draft: snapshot } });
+    ...filter, ...writingTimeFilter(Date.now()), draftVersion: version || { $in: [0, null] }
+  }, { $inc: { draftVersion: 1 }, $set: { draft: snapshot, lastServerSaveAt: Date.now(), lastConfirmedActiveAt: Date.now() } });
   if (!updated.matchedCount) return error(res, 409, 'A newer checkpoint exists.', 'DRAFT_CONFLICT');
-  return res.json({ status: true, version: version + 1 });
+  return res.json({ status: true, version: version + 1, savedAt: Date.now() });
+});
+
+// Renew temporary media authorization tickets for an active web attempt without exposing answer keys.
+routes.post('/attempt/media-refresh', requireAssignedExam, requireAttempt, requireUnsubmitted, grantMedia, async (req, res) => {
+  const { tenantId, examId } = req.webResultQuery;
+  if (!writable.has(req.webExam.status) || !hasWritingTime(req.webExamAttempt, Date.now())) {
+    return error(res, 403, 'Exam access window has ended.');
+  }
+  const qDocs = await MockExamQns.find(
+    { tenantId, examId, isdeleted: false, status: 'active' },
+    { _id: 0, questionHtml: 1, instructionHtml: 1, images: 1, 'questionOptions.textHtml': 1, 'questionOptions.images': 1, leftColumn: 1, rightColumn: 1, passageHtml: 1, passageId: 1 }
+  ).lean();
+  const passageIds = [...new Set(qDocs.filter((q) => q.passageId).map((q) => String(q.passageId)))];
+  const passages = passageIds.length
+    ? await ExamPassage.find({ _id: { $in: passageIds }, isdeleted: false }, { _id: 0, passageHtml: 1 }).lean()
+    : [];
+  const paper = await MockExam.findOne({ tenantId, examId, isdeleted: false }, { instructionId: 1 })
+    .populate('instructionId', 'contentHtml').lean();
+  req.webMediaTicketsOnly = true;
+  return res.json({ status: true, data: { questions: qDocs, passages, instructions: paper?.instructionId } });
 });
 
 function liveTiming(req, res, next) {
   const send = res.json.bind(res);
-  const { startedAt, deadline } = req.webExamAttempt;
+  const { startedAt, deadline, pauseFreezesTimer, pauseStartedAt } = req.webExamAttempt;
   req.body.startedAt = startedAt;
   req.body.deviceType = 'web';
   req.body.completed = undefined;
-  req.body.remainingSeconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  const effectiveNow = pauseFreezesTimer && pauseStartedAt ? pauseStartedAt : Date.now();
+  req.body.remainingSeconds = Math.max(0, Math.ceil((deadline - effectiveNow) / 1000));
+  req.body._webEffectiveDeadline = deadline;
+  req.body._webOriginalDeadline = req.webExamAttempt.originalDeadline ?? deadline;
+  req.body._webApprovedExtraTime = req.webExamAttempt.approvedExtraTime || 0;
+  req.body._webTotalPaused = req.webExamAttempt.totalApprovedPausedDuration || 0;
+  req.body._webTimingRevision = req.webExamAttempt.timingRevision || 0;
+  req.body._webRecoveryStatus = req.webExamAttempt.recoveryStatus || 'none';
+  req.body._webConfirmedDraftVersion = req.webExamAttempt.draftVersion || 0;
+  req.body._webLastServerSaveAt = req.webExamAttempt.lastServerSaveAt || null;
   res.json = (body) => send(body?.status === true ? { ...body, timing: attemptData(req.webExamAttempt) } : body);
   return next();
 }
@@ -435,7 +505,10 @@ routes.post('/result/submit', requireAssignedExam, requireAttempt, async (req, r
         $setOnInsert: { deviceType: 'web', studentId: result.studentId, startedAt: result.startedAt }
       }, { upsert: true })
     ]);
-    await WebExamAttempt.updateOne({ _id: req.webAttemptId }, { $set: { finalized: true }, $unset: { draft: 1 } });
+    await WebExamAttempt.updateOne(
+      { _id: req.webAttemptId },
+      { $set: { finalized: true, finalizedAt: Date.now(), recoveryStatus: 'submitted' }, $unset: { draft: 1 } }
+    );
     if (!attendance.matchedCount) {
       return error(res, 503, 'Your result was received. Attendance confirmation is still pending.');
     }
@@ -454,7 +527,37 @@ routes.post('/result/submit', requireAssignedExam, requireAttempt, async (req, r
   if (!writable.has(req.webExam.status) && req.webExam.status !== 'ended') {
     return error(res, 403, 'This exam is no longer accepting new submissions.');
   }
-  if (now > uploadUntil) return error(res, 422, 'The upload window closed. Ask the invigilator to help recover your saved answers.', 'UPLOAD_WINDOW_CLOSED');
+  const frozen = req.webExamAttempt.pauseFreezesTimer && req.webExamAttempt.pauseStartedAt > 0
+    && req.webExamAttempt.pauseStartedAt < deadline;
+  const { timeoutDeadline } = req.body;
+  if (timeoutDeadline !== undefined) {
+    if (!Number.isSafeInteger(timeoutDeadline) || timeoutDeadline <= 0) {
+      return error(res, 400, 'Invalid auto-submission deadline.');
+    }
+    // Both the student tab and the background queue can retry an offline timeout.
+    // An older timeout must never finish an attempt that was given extra time.
+    const latest = await WebExamAttempt.findById(req.webAttemptId).lean();
+    if (!latest) return error(res, 409, 'This exam attempt could not be found.');
+    const timing = attemptData(latest);
+    if (latest.deadline !== timeoutDeadline ||
+        (latest.pauseFreezesTimer && latest.pauseStartedAt > 0 && latest.pauseStartedAt < latest.deadline)) {
+      return res.status(409).json({
+        status: false, code: 'WRITING_TIME_RESTORED', message: 'Your exam timing has changed.', timing
+      });
+    }
+    if (timing.serverTime < latest.deadline) {
+      return res.status(409).json({
+        status: false, code: 'TIMER_NOT_EXPIRED', message: 'The server timer is still running.', timing
+      });
+    }
+  }
+  if (frozen && now > uploadUntil) {
+    const { tenantId, examId, admissionNo } = req.webResultQuery;
+    const forced = await MockExamLiveSession.exists({ tenantId, examId, admissionNo, deviceType: 'web', status: 'force_submit' });
+    if (!forced) return error(res, 409, 'The invigilator must resume or submit this paused exam.', 'ATTEMPT_PAUSED');
+  } else if (now > uploadUntil) {
+    return error(res, 422, 'The upload window closed. Ask the invigilator to help recover your saved answers.', 'UPLOAD_WINDOW_CLOSED');
+  }
   req.body = { ...req.body, answers, sectionTimings, startedAt, completedAt: Math.min(now, deadline) };
   return results.submitResult(req, res, next);
 });

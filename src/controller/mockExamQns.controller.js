@@ -583,7 +583,9 @@ const getQuestionsByCode = async (req, res, next) => {
     if (safeTrim(exam.password) !== password) return res.status(401).json({ status: false, message: 'Invalid password' });
     const now = Date.now();
     if (exam.startTime && now < exam.startTime) return res.status(403).json({ status: false, message: 'Exam has not started yet' });
-    if (exam.endTime && now > exam.endTime) return res.status(403).json({ status: false, message: 'Exam window has closed' });
+    if (exam.endTime && now > exam.endTime && !(req.webExamStudent && req.webResumingAttempt)) {
+      return res.status(403).json({ status: false, message: 'Exam window has closed' });
+    }
     const questions = await MockExamQns.find({ tenantId, examId: exam.examId, isdeleted: false, status: 'active' }, { solutionHtml: 0, correctAnswer: 0, 'questionOptions.isCorrect': 0, 'questionOptions.partialMark': 0 })
       .sort({ sectionId: 1, sortOrder: 1 })
       .populate('subjectId', 'subjectName subjectCode')

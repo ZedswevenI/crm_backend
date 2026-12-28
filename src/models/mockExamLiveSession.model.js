@@ -23,6 +23,23 @@ const MockExamLiveSessionSchema = new mongoose.Schema(
     pausedAt: { type: Number, default: null },
     resumedAt: { type: Number, default: null },
     lastHeartbeatAt: { type: Number, default: () => Date.now() },
+    // Web-only monitoring telemetry (optional; never populated/required by tablet)
+    localDraftVersion: { type: Number, default: null },
+    confirmedDraftVersion: { type: Number, default: null },
+    pendingChanges: { type: Number, default: 0 },
+    draftConflict: { type: Boolean, default: false },
+    localSaveError: { type: Boolean, default: false },
+    storageErrorType: { type: String, default: '' },
+    lastLocalSaveAt: { type: Number, default: null },
+    lastServerSaveAt: { type: Number, default: null },
+    pendingSubmission: { type: Boolean, default: false },
+    submissionStatus: { type: String, default: 'idle' },
+    effectiveDeadline: { type: Number, default: null },
+    originalDeadline: { type: Number, default: null },
+    approvedExtraTime: { type: Number, default: 0 },
+    totalApprovedPausedDuration: { type: Number, default: 0 },
+    timingRevision: { type: Number, default: 0 },
+    recoveryStatus: { type: String, default: 'none' },
   },
   { timestamps: true }
 );

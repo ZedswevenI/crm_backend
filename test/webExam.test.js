@@ -70,10 +70,14 @@ const query = (value) => ({
 
 test('web exam sign-in, roster, attempt deadline and receipt use a synthetic student', async (t) => {
   const priorSecret = process.env.WEB_EXAM_AUTH_SECRET;
+  const priorBucket = process.env.AWS_S3_QUESTION_BUCKET;
   process.env.WEB_EXAM_AUTH_SECRET = 'synthetic-test-secret-at-least-32-characters';
+  process.env.AWS_S3_QUESTION_BUCKET = 'synthetic-paper-fixture';
   t.after(() => {
     if (priorSecret === undefined) delete process.env.WEB_EXAM_AUTH_SECRET;
     else process.env.WEB_EXAM_AUTH_SECRET = priorSecret;
+    if (priorBucket === undefined) delete process.env.AWS_S3_QUESTION_BUCKET;
+    else process.env.AWS_S3_QUESTION_BUCKET = priorBucket;
   });
   const student = {
     _id: 'synthetic-student', tenantId: 'tenant-a', studentId: 'student-a', admissionNo: '10001',
@@ -90,7 +94,7 @@ test('web exam sign-in, roster, attempt deadline and receipt use a synthetic stu
   let attendanceWrites = 0;
   let assigned = true;
   const paper = [{ questionId: 'q1', sectionId: 's1', questionType: 'mcq_single',
-    questionOptions: [{ key: 'A', isCorrect: true }], positiveMarks: 4 },
+    questionOptions: [{ key: 'A', isCorrect: true }], questionHtml: '<img src="/mockexam/fixture.png">', positiveMarks: 4 },
     { questionId: 'q2', sectionId: 's1', questionType: 'mcq_multi', positiveMarks: 4,
       negativeMarks: 1, hasPartialMarking: true, questionOptions: [
         { isCorrect: true, partialMark: 2 }, { isCorrect: false }, { isCorrect: true }
@@ -184,31 +188,77 @@ test('web exam sign-in, roster, attempt deadline and receipt use a synthetic stu
   assert.equal((await post(draftPath, draft, token)).status, 409);
   assert.equal((await post(draftPath, identity, token)).json.snapshot, draft.snapshot);
   assert.equal((await post(draftPath, { ...draft, snapshot:'not-json' }, token)).status,400);
+  const mediaPath = '/exam-web/attempt/media-refresh';
+  const renewal = (await post(mediaPath, identity, token)).json;
+  assert.equal(renewal.status, true);
+  assert.deepEqual(Object.keys(renewal), ['status', 'mediaAccess']);
+  assert.match(renewal.mediaAccess['/mockexam/fixture.png'], /^\d{13}\.[a-f0-9]{64}$/);
+  assert.equal((await post('/exam-web/attempt/timing', identity, token)).json.data.deadline, attempt.deadline);
+  assert.equal((await post('/exam-web/attempt/timing', { ...identity, attemptId: 'wrong' }, token)).status, 403);
   const originalDeadline = attempt.deadline;
   attempt.deadline = Date.now() - 1;
   assert.equal((await post(draftPath, { ...draft, version:1 }, token)).status,422);
+  assert.equal((await post(mediaPath, identity, token)).status, 403);
+  attempt.pauseStartedAt = attempt.deadline - 1000;
+  attempt.pauseFreezesTimer = true;
+  assert.equal((await post(mediaPath, identity, token)).status, 200);
+  assert.equal((await post(draftPath, { ...draft, version:1 }, token)).json.version, 2);
+  attempt.pauseStartedAt = null;
+  attempt.pauseFreezesTimer = false;
   attempt.deadline = originalDeadline;
   assert.equal((await post('/exam/attempt/draft', identity,token)).status,404);
   const openedAgain = await post('/exam-web/attempt/start', startRequest, token);
   assert.equal(openedAgain.json.data.attemptId, start.json.data.attemptId);
   assert.equal(openedAgain.json.data.startedAt, start.json.data.startedAt);
+  const originalEnd = exam.endTime;
+  exam.endTime = Date.now() - 1000;
+  assert.equal((await post('/exam-web/questions/get-questions', paperRequest, token)).status, 200);
+  const extended = await post('/exam-web/attempt/start', startRequest, token);
+  assert.equal(extended.json.data.deadline, originalDeadline);
+  assert.equal(extended.json.data.startedAt, start.json.data.startedAt);
+  attempt.deadline = Date.now() - 50;
+  assert.equal((await post('/exam-web/attempt/start', startRequest, token)).status, 403);
+  attempt.pauseStartedAt = attempt.deadline - 100;
+  attempt.pauseFreezesTimer = true;
+  assert.equal((await post('/exam-web/attempt/start', startRequest, token)).status, 200);
+  attempt.pauseStartedAt = null;
+  attempt.pauseFreezesTimer = false;
+  attempt.deadline = originalDeadline;
+  exam.endTime = originalEnd;
   const submission = {
     examId: exam.examId, attemptId: start.json.data.attemptId,
     answers: [{ questionId: 'q1', sectionId: 's1', answerRaw: 'A', timeTaken: 1000 },
       { questionId: 'q2', sectionId: 's1', answerRaw: 'A', timeTaken: 500 }]
   };
   const uploadUntil = attempt.uploadUntil;
+  const firstDeadline = attempt.deadline;
+  const offlineTimeout = { ...submission, timeoutDeadline: firstDeadline };
+  attempt.deadline += 15 * 60_000;
+  attempt.uploadUntil += 15 * 60_000;
+  const restored = await post('/exam-web/result/submit', offlineTimeout, token);
+  assert.equal(restored.status, 409);
+  assert.equal(restored.json.code, 'WRITING_TIME_RESTORED');
+  assert.equal(restored.json.timing.deadline, attempt.deadline);
+  assert.equal(resultWrites, 0);
+  const early = await post('/exam-web/result/submit', { ...offlineTimeout, timeoutDeadline: attempt.deadline }, token);
+  assert.equal(early.status, 409);
+  assert.equal(early.json.code, 'TIMER_NOT_EXPIRED');
+  assert.equal(resultWrites, 0);
+  attempt.deadline = firstDeadline;
   attempt.uploadUntil = Date.now() - 1;
   assert.equal((await post('/exam-web/result/submit', submission, token)).json.code, 'UPLOAD_WINDOW_CLOSED');
   assert.equal(resultWrites, 0);
   attempt.uploadUntil = uploadUntil;
-  const receipt = await post('/exam-web/result/submit', submission, token);
+  attempt.deadline = Date.now() - 1;
+  const revisedSubmission = { ...submission, timeoutDeadline: attempt.deadline };
+  const receipt = await post('/exam-web/result/submit', revisedSubmission, token);
   assert.equal(receipt.status, 200);
+  assert.equal((await post(mediaPath, identity, token)).status, 409);
   assert.equal(attempt.draft, undefined);
   assert.equal((await post(draftPath, identity, token)).status, 409);
   assert.equal(result.obtainedMarks, 6);
   assert.equal(result.webAttemptId, attempt._id);
-  const retry = await post('/exam-web/result/submit', submission, token);
+  const retry = await post('/exam-web/result/submit', revisedSubmission, token);
   assert.equal(retry.json.data.resultId, receipt.json.data.resultId);
   assert.equal(resultWrites, 1);
   assert.equal(attendanceWrites, 2);
@@ -222,6 +272,8 @@ test('publication regrades mixed submissions by stored attempt, without exposing
     positiveMarks: 4, negativeMarks: 1, hasPartialMarking: true,
     questionOptions: [{ isCorrect: true, partialMark: 2 }, { isCorrect: false }, { isCorrect: true }] }];
   const answers = [{ questionId: 'q', sectionId: 'sec', answerRaw: 'A' }];
+  t.mock.method(Live, 'find', () => query([]));
+  t.mock.method(Attempt, 'exists', async () => null);
   t.mock.method(Exam, 'find', async () => [{ examId: 'e', sections: [{ sectionId: 'sec' }] }]);
   t.mock.method(Exam, 'findOneAndUpdate', async () => ({}));
   t.mock.method(Question, 'find', () => query(paper));

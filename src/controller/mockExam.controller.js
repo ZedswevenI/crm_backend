@@ -433,6 +433,26 @@ const deleteExam = async (req, res, next) => {
   }
 };
 
+async function hasWebAttemptsAwaitingSubmission(tenantId, examId, now) {
+  const WebExamAttempt = (await import('../models/webExamAttempt.model.js')).default;
+  const MockExamLiveSession = (await import('../models/mockExamLiveSession.model.js')).default;
+  const { createHash } = await import('node:crypto');
+  const sessions = await MockExamLiveSession.find({ tenantId, examId, deviceType: 'web' }, { admissionNo: 1 }).lean();
+  const legacyIds = sessions.map(({ admissionNo }) =>
+    createHash('sha256').update(JSON.stringify([tenantId, examId, admissionNo])).digest('hex'));
+  return WebExamAttempt.exists({
+    finalized: { $ne: true },
+    $and: [
+      { $or: [{ tenantId, examId }, { _id: { $in: legacyIds } }] },
+      { $or: [
+        { deadline: { $gt: now } },
+        { uploadUntil: { $gte: now } },
+        { pauseFreezesTimer: true, pauseStartedAt: { $gt: 0 }, $expr: { $lt: ['$pauseStartedAt', '$deadline'] } }
+      ] }
+    ]
+  });
+}
+
 const publishResult = async (req, res, next) => {
   try {
     const tenantId = pickTid(req);
@@ -444,6 +464,9 @@ const publishResult = async (req, res, next) => {
     if (!examId) return res.status(400).json({ status: false, message: 'examId is required' });
     const exam = await MockExam.findOne({ tenantId, examId, isdeleted: false });
     if (!exam) return res.status(404).json({ status: false, message: 'Exam not found' });
+    if (await hasWebAttemptsAwaitingSubmission(tenantId, examId, Date.now())) {
+      return res.status(409).json({ status: false, message: 'Web attempts are still writing, paused, or within their upload window.' });
+    }
     const action = exam.resultPublishedAt ? 'republish' : 'publish';
     const resultCount = await _recomputeResults(tenantId, examId, exam, userId, action, publishedAt, note, true);
     const updated = await MockExam.findOneAndUpdate(
@@ -494,16 +517,28 @@ const checkAndAutoPublish = async (req, res, next) => {
       autoPublishAt: { $ne: null, $lte: now }
     });
     if (!exams.length) return res.status(200).json({ status: true, message: 'No exams pending auto-publish', count: 0 });
+    const skippedExtended = [];
+    const examIds = [];
     for (const exam of exams) {
       try {
+        if (await hasWebAttemptsAwaitingSubmission(tenantId, exam.examId, now)) {
+          skippedExtended.push(exam.examId);
+          continue;
+        }
+        examIds.push(exam.examId);
         await _recomputeResults(tenantId, exam.examId, exam, null, 'auto_publish', now, 'Auto published', true);
         await MockExam.findOneAndUpdate({ tenantId, examId: exam.examId, isdeleted: false }, { $set: { status: 'result_published', resultPublishedAt: now } });
       } catch (e) {
         console.error(`Auto-publish failed for examId ${exam.examId}:`, e.message);
       }
     }
-    const examIds = exams.map((e) => e.examId);
-    return res.status(200).json({ status: true, message: 'Auto-published results', count: examIds.length, examIds });
+    return res.status(200).json({
+      status: true,
+      message: 'Auto-published results',
+      count: examIds.length,
+      examIds,
+      ...(skippedExtended.length ? { skippedExtended } : {})
+    });
   } catch (err) {
     return next(err);
   }
@@ -529,19 +564,52 @@ const listExamsForStudent = async (req, res, next) => {
       .sort({ startTime: 1 })
       .lean();
     let attemptedIds = new Set();
+    const visibleResultIds = new Set();
     if (admissionNo) {
-      const attempted = await MockExamResult.find({ tenantId, admissionNo, examId: { $in: examIds }, isdeleted: false }, { examId: 1 }).lean();
+      const attempted = await MockExamResult.find({ tenantId, admissionNo, examId: { $in: examIds }, isdeleted: false }, { examId: 1, ...(req.webExamStudent ? { isResultVisible: 1 } : {}) }).lean();
       attemptedIds = new Set(attempted.map((r) => r.examId));
+      for (const row of attempted) if (row.isResultVisible) visibleResultIds.add(row.examId);
     }
     const now = Date.now();
+    // For web students only, preserve access to an existing unfinalized extended attempt past exam.endTime.
+    const extendedAttemptMap = new Map();
+    if (req.webExamStudent && admissionNo && examIds.length) {
+      const { createHash } = await import('node:crypto');
+      const WebExamAttempt = (await import('../models/webExamAttempt.model.js')).default;
+      const attIdToExamId = new Map();
+      for (const eid of examIds) {
+        const aid = createHash('sha256').update(JSON.stringify([tenantId, eid, admissionNo])).digest('hex');
+        attIdToExamId.set(aid, eid);
+      }
+      const activeAttempts = await WebExamAttempt.find(
+        { _id: { $in: Array.from(attIdToExamId.keys()) }, finalized: { $ne: true } },
+        { _id: 1, deadline: 1, pauseFreezesTimer: 1, pauseStartedAt: 1 }
+      ).lean();
+      for (const a of activeAttempts) {
+        const eid = attIdToExamId.get(String(a._id));
+        if (eid) extendedAttemptMap.set(eid, a);
+      }
+    }
     const data = exams.map((e) => {
-      const isLive = !!(e.startTime && e.endTime && now >= e.startTime && now <= e.endTime
+      const attempt = extendedAttemptMap.get(e.examId);
+      const extAttempt = attempt && (attempt.deadline > now ||
+        (attempt.pauseFreezesTimer && attempt.pauseStartedAt > 0 && attempt.pauseStartedAt < attempt.deadline)) ? attempt : null;
+      const isWithinSchedule = !!(e.startTime && e.endTime && now >= e.startTime && now <= e.endTime);
+      const isLive = !!((isWithinSchedule || extAttempt)
         && (!req.webExamStudent || ['published', 'live'].includes(e.status)));
       const isAttempted = attemptedIds.has(e.examId);
       const manuallyPublished = !!e.resultPublishedAt;
       const autoPublishPassed = e.autoPublishAt && now >= e.autoPublishAt;
       const resultReady = e.status === 'result_published' && (manuallyPublished || autoPublishPassed);
-      return { ...e, isLive, isAttempted, canAttempt: isLive && !isAttempted, isResultVisible: resultReady };
+      return {
+        ...e,
+        isLive,
+        isAttempted,
+        canAttempt: isLive && !isAttempted,
+        isResultVisible: resultReady && (!req.webExamStudent || visibleResultIds.has(e.examId)),
+        ...(req.webExamStudent ? { paperReleased: resultReady, hasUnsubmittedAttempt: !!attempt && !isAttempted } : {}),
+        ...(extAttempt ? { effectiveDeadline: extAttempt.deadline } : {})
+      };
     });
     return res.status(200).json({ status: true, message: 'Exams loaded', data, count: data.length });
   } catch (err) {
