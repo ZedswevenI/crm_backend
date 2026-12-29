@@ -15,7 +15,9 @@ const StudentAssignSchema = new mongoose.Schema(
     obtainedMarks: { type: Number, default: null },
     rank: { type: Number, default: null },
     percentile: { type: Number, default: null },
-    isLate: { type: Boolean, default: false }
+    isLate: { type: Boolean, default: false },
+    lateAccessUntil: { type: Number, default: null },
+    lateAccessBy: { type: String, default: null }
   },
   { _id: false }
 );

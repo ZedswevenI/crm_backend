@@ -557,8 +557,17 @@ const listExamsForStudent = async (req, res, next) => {
     const assigns = await MockExamBatchAssign.find({
       tenantId, batchId, isdeleted: false, status: 'enabled',
       ...(req.webExamStudent ? { 'students.admissionNo': admissionNo } : {})
-    }, { examId: 1, ...(req.webExamStudent ? {} : { students: 1 }) }).lean();
+    }, { examId: 1, students: 1 }).lean();
     if (!assigns.length) return res.status(200).json({ status: true, message: 'No exams assigned', data: [], count: 0 });
+    const now = Date.now();
+    const lateAccessMap = new Map();
+    if (admissionNo) {
+      for (const a of assigns) {
+        const stu = (a.students || []).find((s) => safeTrim(s.admissionNo) === admissionNo);
+        const until = Number(stu?.lateAccessUntil || 0);
+        if (until > now) lateAccessMap.set(a.examId, until);
+      }
+    }
     const examIds = assigns.map((a) => a.examId);
     const exams = await MockExam.find({ tenantId, examId: { $in: examIds }, isdeleted: false, status: { $nin: ['draft', 'disabled'] } }, { password: 0 })
       .sort({ startTime: 1 })
@@ -570,7 +579,6 @@ const listExamsForStudent = async (req, res, next) => {
       attemptedIds = new Set(attempted.map((r) => r.examId));
       for (const row of attempted) if (row.isResultVisible) visibleResultIds.add(row.examId);
     }
-    const now = Date.now();
     // For web students only, preserve access to an existing unfinalized extended attempt past exam.endTime.
     const extendedAttemptMap = new Map();
     if (req.webExamStudent && admissionNo && examIds.length) {
@@ -595,7 +603,9 @@ const listExamsForStudent = async (req, res, next) => {
       const extAttempt = attempt && (attempt.deadline > now ||
         (attempt.pauseFreezesTimer && attempt.pauseStartedAt > 0 && attempt.pauseStartedAt < attempt.deadline)) ? attempt : null;
       const isWithinSchedule = !!(e.startTime && e.endTime && now >= e.startTime && now <= e.endTime);
-      const isLive = !!((isWithinSchedule || extAttempt)
+      const lateAccessUntil = lateAccessMap.get(e.examId) || null;
+      const hasLateAccess = !!(lateAccessUntil && lateAccessUntil > now);
+      const isLive = !!((isWithinSchedule || extAttempt || hasLateAccess)
         && (!req.webExamStudent || ['published', 'live'].includes(e.status)));
       const isAttempted = attemptedIds.has(e.examId);
       const manuallyPublished = !!e.resultPublishedAt;
@@ -607,6 +617,7 @@ const listExamsForStudent = async (req, res, next) => {
         isAttempted,
         canAttempt: isLive && !isAttempted,
         isResultVisible: resultReady && (!req.webExamStudent || visibleResultIds.has(e.examId)),
+        ...(lateAccessUntil ? { lateAccessUntil } : {}),
         ...(req.webExamStudent ? { paperReleased: resultReady, hasUnsubmittedAttempt: !!attempt && !isAttempted } : {}),
         ...(extAttempt ? { effectiveDeadline: extAttempt.deadline } : {})
       };

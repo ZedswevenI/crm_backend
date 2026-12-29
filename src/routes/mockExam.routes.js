@@ -123,5 +123,7 @@ routes.post('/live/control', validatetoken, requirePermission('exam:view'), (req
 });
 routes.post('/live/extend-time', validatetoken, requirePermission('exam:edit'), mockExamLiveController.extendWebTime);
 routes.post('/live/timing-history', validatetoken, requirePermission('exam:view'), mockExamLiveController.getWebTimingHistory);
+routes.post('/batch/missed-students', validatetoken, requirePermission('exam:assignBatch'), mockExamBatchController.listMissedStudents);
+routes.post('/batch/enable-missed', validatetoken, requirePermission('exam:assignBatch'), mockExamBatchController.enableMissedStudents);
 
 export default routes;

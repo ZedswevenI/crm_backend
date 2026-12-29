@@ -99,6 +99,14 @@ async function requireOpenWindow(req, res, next) {
       req.webResumingAttempt = attempt;
       return next();
     }
+    const lateAssign = await MockExamBatchAssign.findOne({
+      tenantId: req.webResultQuery.tenantId,
+      examId: req.webResultQuery.examId,
+      isdeleted: false,
+      status: 'enabled',
+      students: { $elemMatch: { admissionNo: req.webResultQuery.admissionNo, lateAccessUntil: { $gt: now } } }
+    }, { _id: 1 }).lean();
+    if (lateAssign) return next();
   }
   return error(res, 403, 'This exam is outside its writing window.');
 }

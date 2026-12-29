@@ -396,4 +396,102 @@ export const syncStudents = async (req, res, next) => {
   }
 };
 
-export default { assignToBatch, disableFromBatch, listBatchesByExam, listExamsByBatch, getStudentStatus, syncStudents };
+export const listMissedStudents = async (req, res, next) => {
+  try {
+    const tenantId = pickTid(req);
+    const examId = safeTrim(req.body?.examId);
+    if (!tenantId) return res.status(400).json({ status: false, message: 'tenantId (entiId) is required' });
+    if (!examId) return res.status(400).json({ status: false, message: 'examId is required' });
+
+    const [assigns, results] = await Promise.all([
+      MockExamBatchAssign.find({ tenantId, examId, isdeleted: false, status: 'enabled' }, { batchId: 1, students: 1 }).lean(),
+      MockExamResult.find({ tenantId, examId, isdeleted: false }, { admissionNo: 1 }).lean()
+    ]);
+
+    const submittedAdmNos = new Set(results.map((r) => safeTrim(r.admissionNo)).filter(Boolean));
+    const batchIds = [...new Set(assigns.map((a) => safeTrim(a.batchId)).filter(Boolean))];
+    const allAdmNos = [...new Set(assigns.flatMap((a) => (a.students || []).map((s) => safeTrim(s.admissionNo))).filter(Boolean))];
+
+    const [batches, profiles] = await Promise.all([
+      batchIds.length ? Batch.find({ tenantId, $or: [{ batchId: { $in: batchIds } }, { batchCode: { $in: batchIds } }] }, { batchId: 1, batchCode: 1, batchName: 1 }).lean() : [],
+      allAdmNos.length ? StudentProfile.find({ tenantId, admissionNo: { $in: allAdmNos }, isdeleted: false }, { admissionNo: 1, studentName: 1 }).lean() : []
+    ]);
+
+    const batchMap = new Map();
+    for (const b of batches) {
+      if (b.batchId) batchMap.set(b.batchId, b);
+      if (b.batchCode) batchMap.set(b.batchCode, b);
+    }
+    const nameMap = new Map(profiles.map((p) => [safeTrim(p.admissionNo), safeTrim(p.studentName)]));
+
+    const now = Date.now();
+    const missed = [];
+    const seen = new Set();
+    for (const a of assigns) {
+      const bInfo = batchMap.get(safeTrim(a.batchId));
+      const batchCode = bInfo?.batchCode || safeTrim(a.batchId);
+      const batchName = bInfo?.batchName || null;
+      for (const s of a.students || []) {
+        const adm = safeTrim(s.admissionNo);
+        if (!adm || seen.has(adm) || s.status === 'completed' || submittedAdmNos.has(adm)) continue;
+        seen.add(adm);
+        missed.push({
+          admissionNo: adm,
+          studentName: nameMap.get(adm) || adm,
+          batchCode,
+          batchName,
+          status: s.status || 'assigned',
+          lateAccessUntil: s.lateAccessUntil && s.lateAccessUntil > now ? s.lateAccessUntil : null
+        });
+      }
+    }
+
+    missed.sort((a, b) => a.batchCode.localeCompare(b.batchCode) || a.admissionNo.localeCompare(b.admissionNo));
+    return res.status(200).json({ status: true, message: 'Missed students loaded', data: missed, count: missed.length });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const enableMissedStudents = async (req, res, next) => {
+  try {
+    const tenantId = pickTid(req);
+    const userId = pickUid(req);
+    const examId = safeTrim(req.body?.examId);
+    const admissionNos = Array.isArray(req.body?.admissionNos) ? [...new Set(req.body.admissionNos.map(safeTrim).filter(Boolean))] : [];
+    const durationMinutes = Number(req.body?.durationMinutes || 0);
+    const rawUntil = Number(req.body?.validUntil || 0);
+    if (!tenantId) return res.status(400).json({ status: false, message: 'tenantId (entiId) is required' });
+    if (!examId) return res.status(400).json({ status: false, message: 'examId is required' });
+    if (!admissionNos.length) return res.status(400).json({ status: false, message: 'admissionNos[] is required' });
+
+    const exam = await MockExam.findOne({ tenantId, examId, isdeleted: false }, { examId: 1, duration: 1, status: 1 }).lean();
+    if (!exam) return res.status(404).json({ status: false, message: 'Exam not found' });
+
+    const now = Date.now();
+    const mins = Number.isFinite(durationMinutes) && durationMinutes > 0 ? durationMinutes : Number(exam.duration || 60);
+    const validUntil = Number.isFinite(rawUntil) && rawUntil > now ? rawUntil : now + mins * 60000;
+
+    const result = await MockExamBatchAssign.updateMany(
+      { tenantId, examId, isdeleted: false, status: 'enabled', 'students.admissionNo': { $in: admissionNos } },
+      {
+        $set: {
+          'students.$[elem].lateAccessUntil': validUntil,
+          'students.$[elem].lateAccessBy': userId || null,
+          updatedBy: userId || null
+        }
+      },
+      { arrayFilters: [{ 'elem.admissionNo': { $in: admissionNos } }] }
+    );
+
+    return res.status(200).json({
+      status: true,
+      message: `Enabled exam access for ${admissionNos.length} student(s)`,
+      data: { examId, admissionNos, validUntil, modifiedCount: result.modifiedCount || 0 }
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export default { assignToBatch, disableFromBatch, listBatchesByExam, listExamsByBatch, getStudentStatus, syncStudents, listMissedStudents, enableMissedStudents };
