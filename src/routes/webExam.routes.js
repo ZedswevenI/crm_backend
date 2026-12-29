@@ -350,7 +350,7 @@ routes.post('/attempt/start', requireAssignedExam, requireOpenWindow, requireUns
   const duration = Number(req.webExam.duration) * 60_000;
   if (!Number.isFinite(duration) || duration <= 0) return error(res, 409, 'This exam has no valid duration.');
   const startedAt = Date.now();
-  const deadline = Math.min(startedAt + duration, req.webExam.endTime);
+  const deadline = startedAt + duration;
   const grace = Number(process.env.WEB_EXAM_UPLOAD_GRACE_SECONDS ?? 300);
   const uploadUntil = deadline + (Number.isInteger(grace) && grace >= 0 && grace <= 1800 ? grace : 300) * 1000;
   const filter = { _id: req.webAttemptId };
