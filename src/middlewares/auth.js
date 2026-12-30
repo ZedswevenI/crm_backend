@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 
-const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'admin@123';
+import { ACCESS_SECRET } from '../config/secrets.js';
 
 const validatetoken = async (req, res, next) => {
   try {

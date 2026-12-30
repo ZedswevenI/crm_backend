@@ -1,8 +1,7 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 
-const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'admin@123';
-const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || '321@nimda';
+import { ACCESS_SECRET, REFRESH_SECRET } from '../config/secrets.js';
 
 // Lean identity token — authorization data (isAdmin/permissions) lives server-side in the permission
 // cache, keyed by CRN (userId), not in the token itself. See src/services/permissionCache.service.js.

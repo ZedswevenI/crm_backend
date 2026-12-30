@@ -1,4 +1,5 @@
 import constants from '../helpers/constants.js';
+import { RESET_SECRET } from '../config/secrets.js';
 import logger from '../helpers/logger.js';
 import { v4 as uuid } from 'uuid';
 import bcrypt from 'bcrypt';
@@ -737,7 +738,7 @@ const verifyForgotOtp = async (req, res, next) => {
     if (!user) return res.status(404).json({ status: false, message: 'User not found' });
     const result = await verifyOtp(user.userId, 'FORGOT_PASSWORD', otp);
     if (!result.valid) return res.status(400).json({ status: false, message: result.message });
-    const resetToken = jwt.sign({ userId: user.userId, purpose: 'RESET_PASSWORD' }, process.env.JWT_SECRET || 'admin@123', { expiresIn: '15m' });
+    const resetToken = jwt.sign({ userId: user.userId, purpose: 'RESET_PASSWORD' }, RESET_SECRET, { expiresIn: '15m' });
     return res.status(200).json({ status: true, message: 'OTP verified', resetToken });
   } catch (err) {
     logger.error(`Error in verifyForgotOtp: ${err.message}`);
@@ -752,7 +753,7 @@ const resetPassword = async (req, res, next) => {
     if (String(newPassword).length < 8) return res.status(400).json({ status: false, message: 'New password must be at least 8 characters' });
     let payload;
     try {
-      payload = jwt.verify(resetToken, process.env.JWT_SECRET || 'admin@123');
+      payload = jwt.verify(resetToken, RESET_SECRET);
     } catch (e) {
       return res.status(400).json({ status: false, message: 'Reset token is invalid or expired' });
     }

@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/tabletCompatibility.test.js test/webExam.test.js"
+    "test": "node --test test/tabletCompatibility.test.js test/webExam.test.js test/secrets.test.js"
   },
   "author": "Saravanakumar S",
   "license": "ISC",
